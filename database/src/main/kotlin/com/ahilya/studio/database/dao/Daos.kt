@@ -9,6 +9,7 @@ import com.ahilya.studio.database.entity.GenerationJobEntity
 import com.ahilya.studio.database.entity.InstalledModelEntity
 import com.ahilya.studio.database.entity.PronunciationRuleEntity
 import com.ahilya.studio.database.entity.VoiceCloneProfileEntity
+import com.ahilya.studio.database.entity.RealVoiceRecordingEntity
 import com.ahilya.studio.database.entity.VoiceProjectEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -102,5 +103,17 @@ interface VoiceCloneProfileDao {
     suspend fun insert(profile: VoiceCloneProfileEntity): Long
 
     @Query("DELETE FROM voice_clone_profiles WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface RealVoiceRecordingDao {
+    @Query("SELECT * FROM real_voice_recordings ORDER BY createdAtEpochMs DESC")
+    fun observeAll(): Flow<List<RealVoiceRecordingEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(recording: RealVoiceRecordingEntity): Long
+
+    @Query("DELETE FROM real_voice_recordings WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

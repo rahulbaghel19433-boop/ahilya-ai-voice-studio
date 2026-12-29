@@ -49,18 +49,18 @@ enum class EmotionCategory(
     val energyGainDb: Float,
     val warmthBoostDb: Float,
 ) {
-    HAPPY("Happy", "प्रसन्न", 1.07f, 0.8f, 0.85f, 1.0f, 0.5f),
-    SAD("Sad", "उदास", 0.88f, -1.1f, 1.35f, -1.2f, 2.0f),
-    ANGRY("Angry", "क्रोधित", 1.10f, 0.4f, 0.78f, 2.2f, -1.0f),
-    FEAR("Fear", "भय", 1.05f, 0.9f, 1.20f, -1.0f, -1.5f),
-    SUSPENSE("Suspense", "रोमांच / सस्पेंस", 0.90f, -0.7f, 1.45f, -0.5f, 1.5f),
-    MOTIVATIONAL("Motivational", "प्रेरणादायक", 1.04f, 0.3f, 0.95f, 1.8f, 1.0f),
-    PATRIOTIC("Patriotic", "देशभक्ति", 0.98f, -0.2f, 1.05f, 1.8f, 1.5f),
-    EMOTIONAL("Emotional", "भावुक", 0.91f, -0.5f, 1.30f, -0.5f, 2.2f),
-    SERIOUS("Serious", "गंभीर", 0.94f, -0.8f, 1.15f, 0.2f, 1.5f),
-    DOCUMENTARY_NARRATION("Documentary Narration", "डॉक्यूमेंट्री नैरेशन", 0.95f, -0.6f, 1.10f, 0.5f, 1.8f),
-    STORYTELLING("Storytelling", "कथावाचन", 0.96f, 0.0f, 1.15f, 0.3f, 1.2f),
-    WHISPERING("Whispering", "धीमी / फुसफुसाहट", 0.86f, 0.3f, 1.25f, -4.5f, -2.5f),
+    HAPPY("Happy", "प्रसन्न", 1.05f, 0.5f, 0.85f, 0.8f, 0.4f),
+    SAD("Sad", "उदास", 0.90f, -0.7f, 1.35f, -1.0f, 1.5f),
+    ANGRY("Angry", "क्रोधित", 1.08f, 0.3f, 0.78f, 1.8f, -0.8f),
+    FEAR("Fear", "भय", 1.04f, 0.6f, 1.20f, -0.8f, -1.0f),
+    SUSPENSE("Suspense", "रोमांच / सस्पेंस", 0.92f, -0.4f, 1.45f, -0.4f, 1.2f),
+    MOTIVATIONAL("Motivational", "प्रेरणादायक", 1.03f, 0.0f, 0.95f, 1.5f, 0.8f),
+    PATRIOTIC("Patriotic", "देशभक्ति", 0.98f, 0.0f, 1.05f, 1.5f, 1.0f),
+    EMOTIONAL("Emotional", "भावुक", 0.92f, -0.3f, 1.30f, -0.4f, 1.6f),
+    SERIOUS("Serious", "गंभीर", 0.95f, -0.4f, 1.15f, 0.2f, 1.2f),
+    DOCUMENTARY_NARRATION("Documentary Narration", "डॉक्यूमेंट्री नैरेशन", 0.96f, 0.0f, 1.10f, 0.4f, 1.2f),
+    STORYTELLING("Storytelling", "कथावाचन", 0.97f, 0.0f, 1.15f, 0.2f, 0.8f),
+    WHISPERING("Whispering", "धीमी / फुसफुसाहट", 0.88f, 0.0f, 1.25f, -4.0f, -2.0f),
 }
 
 @Serializable
@@ -73,11 +73,11 @@ enum class StudioMasteringPreset(
     val compressionStrength: Float,
     val reverbWetMix: Float,
 ) {
-    NATURAL("Natural Raw", "Pure uncolored Kokoro-82M neural voice", -16.0f, 0.0f, 0.0f, 0.0f, 0.0f),
-    PODCAST_WARMTH("Podcast Studio", "Broadcast warmth, gentle compression & -16 LUFS", -16.0f, 2.2f, 1.2f, 0.55f, 0.04f),
-    CINEMATIC_EPIC("Cinematic Drama", "Deep chest tone, punchy limiter & subtle hall ambience", -14.5f, 2.8f, 1.6f, 0.70f, 0.14f),
-    AUDIOBOOK_INTIMATE("Audiobook Calm", "Warm storytelling tone with de-essed highs (-18 LUFS)", -18.0f, 1.6f, -1.2f, 0.35f, 0.05f),
-    REELS_PUNCHY("Reels / Shorts", "Loud, crisp, high-presence social media voiceover (-14 LUFS)", -14.0f, 1.0f, 2.4f, 0.80f, 0.02f),
+    NATURAL("Natural Human", "Pure uncolored Kokoro-82M neural human voice", -16.0f, 0.0f, 0.0f, 0.0f, 0.0f),
+    PODCAST_WARMTH("Podcast Studio", "Clean broadcast warmth, gentle compression & -16 LUFS", -16.0f, 1.8f, 1.0f, 0.45f, 0.0f),
+    CINEMATIC_EPIC("Cinematic Drama", "Deep chest tone, punchy limiter & subtle hall ambience", -14.5f, 2.4f, 1.2f, 0.65f, 0.06f),
+    AUDIOBOOK_INTIMATE("Audiobook Calm", "Warm storytelling tone with de-essed highs (-18 LUFS)", -18.0f, 1.4f, -1.0f, 0.30f, 0.0f),
+    REELS_PUNCHY("Reels / Shorts", "Loud, crisp, high-presence social media voiceover (-14 LUFS)", -14.0f, 0.8f, 2.0f, 0.72f, 0.0f),
 }
 
 enum class VoiceGender {
@@ -105,7 +105,7 @@ data class VoiceControlSettings(
     val volumeGainDb: Float = 0.0f,
     val normalizeLoudness: Boolean = true,
     val targetLufs: Float = -16.0f,
-    val masteringPreset: StudioMasteringPreset = StudioMasteringPreset.PODCAST_WARMTH,
+    val masteringPreset: StudioMasteringPreset = StudioMasteringPreset.NATURAL,
     val outputFormat: AudioOutputFormat = AudioOutputFormat.WAV,
 ) {
     fun clamped(): VoiceControlSettings = copy(

@@ -174,4 +174,101 @@ object VoiceCloneSampleAnalyzer {
             summaryMessage = summary,
         )
     }
+
+    /**
+     * Estimates median fundamental frequency (F0 in Hz) across active voiced frames
+     * using normalized autocorrelation (75 Hz .. 320 Hz).
+     */
+    fun estimateFundamentalPitchHz(file: File): Float {
+        if (!file.exists() || file.length() < 44L) return 0f
+        val bytes = file.readBytes()
+        if (bytes.size < 44 || String(bytes, 0, 4) != "RIFF") return 0f
+        val header = ByteBuffer.wrap(bytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+        val channels = header.getShort(22).toInt().coerceAtLeast(1)
+        val sampleRate = header.getInt(24).coerceAtLeast(8000)
+        val bitsPerSample = header.getShort(34).toInt()
+        if (bitsPerSample != 16) return 0f
+
+        val dataOffset = 44
+        val dataSize = (bytes.size - dataOffset).coerceAtLeast(0)
+        val frames = dataSize / (2 * channels)
+        if (frames < sampleRate / 10) return 0f
+
+        val pcmBuf = ByteBuffer.wrap(bytes, dataOffset, dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        val mono = FloatArray(frames)
+        for (i in 0 until frames) {
+            var acc = 0f
+            for (c in 0 until channels) acc += pcmBuf.short / 32768f
+            mono[i] = acc / channels
+        }
+
+        val winSize = (sampleRate * 0.035f).toInt().coerceIn(256, 2048)
+        val step = winSize
+        val minLag = (sampleRate / 320).coerceAtLeast(16)
+        val maxLag = (sampleRate / 75).coerceAtMost(winSize / 2)
+        if (maxLag <= minLag) return 0f
+
+        val f0List = ArrayList<Float>()
+        var pos = 0
+        while (pos + winSize < mono.size && f0List.size < 120) {
+            var energy = 0.0
+            for (k in 0 until winSize) {
+                val v = mono[pos + k].toDouble()
+                energy += v * v
+            }
+            val rms = sqrt(energy / winSize)
+            if (rms > 0.025) {
+                var bestLag = -1
+                var bestCorr = 0.0
+                for (lag in minLag..maxLag) {
+                    var num = 0.0
+                    var denA = 0.0
+                    var denB = 0.0
+                    val limit = winSize - lag
+                    for (k in 0 until limit) {
+                        val a = mono[pos + k].toDouble()
+                        val b = mono[pos + k + lag].toDouble()
+                        num += a * b
+                        denA += a * a
+                        denB += b * b
+                    }
+                    val corr = num / (sqrt(denA * denB) + 1e-9)
+                    if (corr > bestCorr) {
+                        bestCorr = corr
+                        bestLag = lag
+                    }
+                }
+                if (bestLag > 0 && bestCorr > 0.55) {
+                    f0List.add(sampleRate.toFloat() / bestLag.toFloat())
+                }
+            }
+            pos += step
+        }
+
+        if (f0List.isEmpty()) return 0f
+        val sorted = f0List.sorted()
+        return sorted[sorted.size / 2]
+    }
+
+    data class ToneMatchSuggestion(
+        val recommendedVoiceId: String,
+        val pitchOffsetSemitones: Float,
+    )
+
+    fun suggestToneMatch(estimatedPitchHz: Float): ToneMatchSuggestion {
+        if (estimatedPitchHz <= 0f) {
+            return ToneMatchSuggestion("hm_omega_deep", 0.0f)
+        }
+        return if (estimatedPitchHz < 160f) {
+            // Typical adult male register (~115 Hz baseline for hm_omega)
+            val ratio = (estimatedPitchHz / 120f).coerceIn(0.75f, 1.35f)
+            val st = (12.0 * kotlin.math.ln(ratio.toDouble()) / kotlin.math.ln(2.0)).toFloat().coerceIn(-3.0f, 3.0f)
+            ToneMatchSuggestion("hm_omega_deep", st)
+        } else {
+            // Typical female / higher register (~205 Hz baseline for hf_alpha)
+            val ratio = (estimatedPitchHz / 205f).coerceIn(0.75f, 1.35f)
+            val st = (12.0 * kotlin.math.ln(ratio.toDouble()) / kotlin.math.ln(2.0)).toFloat().coerceIn(-3.0f, 3.0f)
+            ToneMatchSuggestion("hf_alpha_natural", st)
+        }
+    }
 }

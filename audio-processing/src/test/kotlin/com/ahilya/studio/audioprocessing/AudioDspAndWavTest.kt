@@ -69,5 +69,9 @@ class AudioDspAndWavTest {
             assertEquals(speech.size, mastered.size)
             assertTrue(mastered.maxOf { abs(it) } <= 1.0f)
         }
+
+        val enhancedMic = AudioDspProcessor.enhanceRecordedVoice(speech, sr)
+        assertEquals(speech.size, enhancedMic.size)
+        assertTrue(enhancedMic.maxOf { abs(it) } <= 1.0f)
     }
 }

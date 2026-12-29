@@ -63,7 +63,7 @@ class StudioPreferencesRepository(context: Context) {
 
         val mastering = prefs[Keys.MASTERING]?.let {
             runCatching { StudioMasteringPreset.valueOf(it) }.getOrNull()
-        } ?: StudioMasteringPreset.PODCAST_WARMTH
+        } ?: StudioMasteringPreset.NATURAL
 
         StudioPreferences(
             preferredBackend = backend,

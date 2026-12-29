@@ -85,8 +85,8 @@ object AudioDspProcessor {
 
     /**
      * Shifts pitch by [semitones] without changing total audio duration:
-     * 1) WSOLA time-scale by factor = 2^(semitones/12)
-     * 2) Resample back to original length so pitch/formants shift cleanly.
+     * 1) Normalized Cross-Correlation (NCC) WSOLA time-scale by factor = 2^(semitones/12)
+     * 2) Cubic Catmull-Rom resample back to original length for cleaner voice formants.
      */
     fun shiftPitchPreserveDuration(
         samples: FloatArray,
@@ -105,10 +105,10 @@ object AudioDspProcessor {
         stretchFactor: Float,
     ): FloatArray {
         if (samples.size < 1024 || abs(stretchFactor - 1.0f) < 0.02f) return samples
-        val winSize = (sampleRateHz * 0.028f).toInt().coerceIn(256, 1024)
+        val winSize = (sampleRateHz * 0.040f).toInt().coerceIn(512, 1200)
         val hopOut = winSize / 2
         val hopIn = max(16, (hopOut / stretchFactor).toInt())
-        val searchRadius = winSize / 4
+        val searchRadius = winSize / 3
 
         val estOutSize = max(winSize, (samples.size * stretchFactor).toInt() + winSize)
         val output = FloatArray(estOutSize)
@@ -124,17 +124,27 @@ object AudioDspProcessor {
         while (inPos + winSize < samples.size && outPos + winSize < output.size) {
             var bestOffset = 0
             if (outPos > 0) {
-                var bestCorr = Float.NEGATIVE_INFINITY
+                var bestNcc = Float.NEGATIVE_INFINITY
                 val minOff = max(-searchRadius, -inPos)
                 val maxOff = min(searchRadius, samples.size - winSize - inPos)
+                var energyOut = 1e-9
+                for (j in 0 until hopOut step 2) {
+                    val v = output[outPos + j].toDouble()
+                    energyOut += v * v
+                }
                 for (off in minOff..maxOff step 2) {
-                    var corr = 0f
+                    var dot = 0.0
+                    var energyCand = 1e-9
                     val candidateStart = inPos + off
                     for (j in 0 until hopOut step 2) {
-                        corr += output[outPos + j] * samples[candidateStart + j]
+                        val a = output[outPos + j].toDouble()
+                        val b = samples[candidateStart + j].toDouble()
+                        dot += a * b
+                        energyCand += b * b
                     }
-                    if (corr > bestCorr) {
-                        bestCorr = corr
+                    val ncc = (dot / sqrt(energyOut * energyCand)).toFloat()
+                    if (ncc > bestNcc) {
+                        bestNcc = ncc
                         bestOffset = off
                     }
                 }
@@ -166,20 +176,114 @@ object AudioDspProcessor {
         return resampleToExactLength(samples, targetLen)
     }
 
+    /**
+     * 4-point Catmull-Rom cubic interpolation for artifact-free voice resampling.
+     */
     fun resampleToExactLength(samples: FloatArray, targetLen: Int): FloatArray {
         if (samples.isEmpty() || targetLen <= 0) return FloatArray(0)
         if (samples.size == targetLen) return samples
+        if (samples.size < 4) {
+            val out = FloatArray(targetLen)
+            val scale = (samples.size - 1).toDouble() / max(1, targetLen - 1).toDouble()
+            for (i in 0 until targetLen) {
+                val pos = i * scale
+                val idx = pos.toInt()
+                val frac = (pos - idx).toFloat()
+                val s0 = samples[idx]
+                val s1 = samples[min(idx + 1, samples.lastIndex)]
+                out[i] = s0 + (s1 - s0) * frac
+            }
+            return out
+        }
+
         val out = FloatArray(targetLen)
         val scale = (samples.size - 1).toDouble() / max(1, targetLen - 1).toDouble()
+        val lastIdx = samples.lastIndex
         for (i in 0 until targetLen) {
             val pos = i * scale
-            val idx = pos.toInt()
-            val frac = (pos - idx).toFloat()
-            val s0 = samples[idx]
-            val s1 = samples[min(idx + 1, samples.lastIndex)]
-            out[i] = s0 + (s1 - s0) * frac
+            val idx = pos.toInt().coerceIn(0, lastIdx)
+            val t = (pos - idx).toFloat()
+            val y0 = samples[(idx - 1).coerceAtLeast(0)]
+            val y1 = samples[idx]
+            val y2 = samples[(idx + 1).coerceAtMost(lastIdx)]
+            val y3 = samples[(idx + 2).coerceAtMost(lastIdx)]
+
+            val t2 = t * t
+            val t3 = t2 * t
+            val v = 0.5f * (
+                (2f * y1) +
+                    (-y0 + y2) * t +
+                    (2f * y0 - 5f * y1 + 4f * y2 - y3) * t2 +
+                    (-y0 + 3f * y1 - 3f * y2 + y3) * t3
+                )
+            out[i] = v.coerceIn(-1f, 1f)
         }
         return out
+    }
+
+    /**
+     * Cleans and studio-masters a real microphone recording:
+     * 1) 85 Hz rumble / wind high-pass filter
+     * 2) Soft noise-floor gate
+     * 3) Gentle broadcast warmth & vocal presence + compressor + -16 LUFS normalization.
+     */
+    fun enhanceRecordedVoice(
+        samples: FloatArray,
+        sampleRateHz: Int,
+        targetLufs: Float = -16.0f,
+    ): FloatArray {
+        if (samples.isEmpty()) return samples
+        // 1) High-pass filter around 85 Hz to remove mic handling rumble & DC offset
+        val rc = 1.0 / (2.0 * PI * 85.0)
+        val dt = 1.0 / sampleRateHz.toDouble()
+        val hpAlpha = (rc / (rc + dt)).toFloat()
+        val highPassed = FloatArray(samples.size)
+        var prevX = 0f
+        var prevY = 0f
+        for (i in samples.indices) {
+            val x = samples[i]
+            val y = hpAlpha * (prevY + x - prevX)
+            highPassed[i] = y
+            prevX = x
+            prevY = y
+        }
+
+        // 2) Adaptive noise floor gate
+        val frameSize = max(120, sampleRateHz / 50)
+        val frameRms = ArrayList<Float>(highPassed.size / frameSize + 1)
+        for (start in highPassed.indices step frameSize) {
+            val end = min(highPassed.size, start + frameSize)
+            var sumSq = 0.0
+            for (k in start until end) {
+                val s = highPassed[k]
+                sumSq += (s * s).toDouble()
+            }
+            frameRms.add(sqrt(sumSq / max(1, end - start)).toFloat())
+        }
+        val sortedRms = frameRms.sorted()
+        val noiseFloor = if (sortedRms.isNotEmpty()) {
+            sortedRms[(sortedRms.size * 0.12).toInt()].coerceIn(0.001f, 0.03f)
+        } else 0.004f
+        val gateThreshold = noiseFloor * 1.85f
+        val gated = FloatArray(highPassed.size)
+        var env = 0f
+        var gain = 1f
+        val envAttack = exp(-1.0 / (0.005 * sampleRateHz)).toFloat()
+        val envRelease = exp(-1.0 / (0.080 * sampleRateHz)).toFloat()
+        for (i in highPassed.indices) {
+            val x = highPassed[i]
+            val ax = abs(x)
+            env = if (ax > env) envAttack * env + (1f - envAttack) * ax else envRelease * env + (1f - envRelease) * ax
+            val desiredGain = if (env < gateThreshold) 0.18f else 1.0f
+            gain = 0.995f * gain + 0.005f * desiredGain
+            gated[i] = x * gain
+        }
+
+        // 3) Studio warmth + vocal presence + compressor + normalization
+        val warm = applyWarmthLowShelf(gated, sampleRateHz, 1.8f)
+        val clear = applyHighShelfPresence(warm, sampleRateHz, 1.4f)
+        val compressed = applyBroadcastCompressor(clear, sampleRateHz, strength = 0.45f)
+        return normalizeToTargetLoudness(compressed, targetLufs)
     }
 
     fun applyWarmthLowShelf(
@@ -266,23 +370,27 @@ object AudioDspProcessor {
     }
 
     /**
-     * Lightweight 4-tap feedback delay network for warm studio room ambience.
+     * Smooth damped Schroeder-style room ambience with all-pass diffusion (avoids metallic comb ringing).
      */
     fun applyStudioReverb(
         samples: FloatArray,
         sampleRateHz: Int,
-        wetMix: Float = 0.12f,
+        wetMix: Float = 0.08f,
     ): FloatArray {
         if (samples.isEmpty() || wetMix <= 0.005f) return samples
-        val wet = wetMix.coerceIn(0f, 0.45f)
-        val dry = 1f - wet * 0.4f
+        val wet = wetMix.coerceIn(0f, 0.25f)
+        val dry = 1f - wet * 0.25f
 
-        val delayMs = intArrayOf(19, 29, 41, 53)
-        val feedback = floatArrayOf(0.52f, 0.48f, 0.44f, 0.40f)
+        val delayMs = intArrayOf(31, 47, 61, 79)
+        val feedback = floatArrayOf(0.28f, 0.25f, 0.22f, 0.19f)
         val buffers = Array(4) { idx ->
             FloatArray(max(64, (sampleRateHz * delayMs[idx]) / 1000))
         }
         val indices = IntArray(4)
+
+        val apLen = max(32, (sampleRateHz * 11) / 1000)
+        val apBuf = FloatArray(apLen)
+        var apIdx = 0
         var dampLp = 0f
 
         val out = FloatArray(samples.size)
@@ -297,9 +405,13 @@ object AudioDspProcessor {
                 indices[t] = (pos + 1) % buf.size
                 wetSum += delayed
             }
-            val rawWet = wetSum * 0.25f
-            dampLp = 0.65f * dampLp + 0.35f * rawWet
-            out[i] = softLimit(x * dry + dampLp * wet)
+            val combMix = wetSum * 0.25f
+            dampLp = 0.72f * dampLp + 0.28f * combMix
+            val apDelayed = apBuf[apIdx]
+            val apOut = -0.5f * dampLp + apDelayed
+            apBuf[apIdx] = dampLp + 0.5f * apOut
+            apIdx = (apIdx + 1) % apLen
+            out[i] = softLimit(x * dry + apOut * wet)
         }
         return out
     }

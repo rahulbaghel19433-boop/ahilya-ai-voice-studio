@@ -51,6 +51,7 @@ import com.ahilya.studio.audioeditor.PlaybackState
 import com.ahilya.studio.core.model.AudioOutputFormat
 import com.ahilya.studio.core.model.StudioMasteringPreset
 import com.ahilya.studio.core.util.DurationEstimator
+import com.ahilya.studio.database.entity.RealVoiceRecordingEntity
 import com.ahilya.studio.database.entity.VoiceProjectEntity
 import com.ahilya.studio.ui.components.AudioWaveformView
 import com.ahilya.studio.ui.components.StudioAudioPlayerBar
@@ -65,6 +66,7 @@ fun AudioEditorScreen(
     uiState: StudioUiState,
     playbackState: PlaybackState,
     projects: List<VoiceProjectEntity>,
+    realVoiceRecordings: List<RealVoiceRecordingEntity>,
     onBack: () -> Unit,
     onPlayFile: (String, Long, Long?) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -252,11 +254,23 @@ fun AudioEditorScreen(
 
                     if (showMergeList) {
                         Spacer(Modifier.height(8.dp))
-                        val candidates = projects.filter { !it.outputWavPath.isNullOrBlank() && File(it.outputWavPath!!).exists() }
-                        if (candidates.isEmpty()) {
-                            Text("No other generated project audio files available to merge.", style = MaterialTheme.typography.bodySmall)
+                        val projCandidates = projects.filter { !it.outputWavPath.isNullOrBlank() && File(it.outputWavPath!!).exists() }
+                        val recCandidates = realVoiceRecordings.filter { File(it.filePath).exists() }
+                        if (projCandidates.isEmpty() && recCandidates.isEmpty()) {
+                            Text("No saved project or real voice recordings available to merge.", style = MaterialTheme.typography.bodySmall)
                         } else {
-                            candidates.forEach { cand ->
+                            recCandidates.forEach { rec ->
+                                OutlinedButton(
+                                    onClick = {
+                                        onMergeWith(rec.filePath)
+                                        showMergeList = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Append Real Voice: ${rec.title} (${DurationEstimator.formatMillis(rec.durationMillis)})")
+                                }
+                            }
+                            projCandidates.forEach { cand ->
                                 OutlinedButton(
                                     onClick = {
                                         onMergeWith(cand.outputWavPath!!)
@@ -264,7 +278,7 @@ fun AudioEditorScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Append: ${cand.title}")
+                                    Text("Append Project: ${cand.title}")
                                 }
                             }
                         }

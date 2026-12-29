@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 val jobs by viewModel.generationJobs.collectAsStateWithLifecycle()
                 val pronunciationRules by viewModel.pronunciationRules.collectAsStateWithLifecycle()
                 val cloneProfiles by viewModel.voiceCloneProfiles.collectAsStateWithLifecycle()
+                val realVoiceRecordings by viewModel.realVoiceRecordings.collectAsStateWithLifecycle()
                 val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
 
                 LaunchedEffect(Unit) {
@@ -160,9 +161,15 @@ class MainActivity : ComponentActivity() {
                                 activeModel = activeModel,
                                 recentProjects = projects,
                                 onCreateNewVoice = {
+                                    viewModel.setCreateScreenMode(0)
+                                    navController.navigate(StudioRoute.CreateVoice.route)
+                                },
+                                onRecordOwnVoice = {
+                                    viewModel.setCreateScreenMode(1)
                                     navController.navigate(StudioRoute.CreateVoice.route)
                                 },
                                 onOpenProject = { proj ->
+                                    viewModel.setCreateScreenMode(0)
                                     viewModel.openProject(proj)
                                     navController.navigate(StudioRoute.CreateVoice.route)
                                 },
@@ -181,6 +188,8 @@ class MainActivity : ComponentActivity() {
                             CreateVoiceScreen(
                                 uiState = uiState,
                                 playbackState = playbackState,
+                                activeModel = activeModel,
+                                realVoiceRecordings = realVoiceRecordings,
                                 onTitleChange = viewModel::updateProjectTitle,
                                 onScriptChange = { viewModel.updateScriptText(it, pushUndo = true) },
                                 onAppendSnippet = viewModel::appendSnippetToScript,
@@ -188,6 +197,7 @@ class MainActivity : ComponentActivity() {
                                 onAssignSpeakerVoice = viewModel::assignSpeakerVoice,
                                 onOpenFullScriptEditor = { navController.navigate(ROUTE_SCRIPT_EDITOR) },
                                 onSelectLanguage = viewModel::selectLanguage,
+                                onSelectVoice = viewModel::selectVoice,
                                 onOpenVoiceLibrary = { navController.navigate(StudioRoute.VoiceLibrary.route) },
                                 onSelectEmotion = viewModel::selectEmotion,
                                 onControlsChange = viewModel::updateVoiceControls,
@@ -195,6 +205,15 @@ class MainActivity : ComponentActivity() {
                                 onCancelGeneration = viewModel::cancelForegroundGeneration,
                                 onStartLiveStream = viewModel::startLiveStreamPreview,
                                 onStopLiveStream = viewModel::stopLiveStreamPreview,
+                                onDownloadModel = viewModel::downloadModel,
+                                onCancelDownload = viewModel::cancelDownload,
+                                onModeChange = viewModel::setCreateScreenMode,
+                                onStartRecordRealVoice = viewModel::startRecordingRealVoice,
+                                onStopRecordRealVoice = viewModel::stopRecordingRealVoice,
+                                onToggleEnhanceRealVoice = viewModel::toggleEnhanceRecordedVoice,
+                                onSaveRealVoice = viewModel::saveRecordedRealVoice,
+                                onDeleteRealVoice = viewModel::deleteRealVoiceRecording,
+                                onMatchAiTone = viewModel::applyToneMatchFromPitch,
                                 onPlayFile = { path -> viewModel.playFile(path) },
                                 onTogglePlayPause = viewModel::togglePlayPause,
                                 onSeekMs = viewModel::seekTo,
@@ -219,6 +238,7 @@ class MainActivity : ComponentActivity() {
                                 onPreviewVoice = viewModel::previewVoice,
                                 onSelectVoice = { voice ->
                                     viewModel.selectVoice(voice)
+                                    viewModel.setCreateScreenMode(0)
                                     navController.navigate(StudioRoute.CreateVoice.route)
                                 },
                                 onOpenVoiceCloning = {
@@ -284,6 +304,7 @@ class MainActivity : ComponentActivity() {
                                 uiState = uiState,
                                 playbackState = playbackState,
                                 projects = projects,
+                                realVoiceRecordings = realVoiceRecordings,
                                 onBack = { navController.popBackStack() },
                                 onPlayFile = viewModel::playFile,
                                 onTogglePlayPause = viewModel::togglePlayPause,
@@ -303,12 +324,19 @@ class MainActivity : ComponentActivity() {
                         composable(ROUTE_VOICE_CLONING) {
                             VoiceCloningScreen(
                                 uiState = uiState,
+                                playbackState = playbackState,
                                 savedProfiles = cloneProfiles,
                                 onBack = { navController.popBackStack() },
                                 onConsentChange = viewModel::setCloneConsent,
                                 onStartRecording = viewModel::startRecordingCloneSample,
                                 onStopRecording = viewModel::stopRecordingCloneSample,
                                 onImportWavUri = viewModel::importCloneWavUri,
+                                onPlayFile = { path -> viewModel.playFile(path) },
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onMatchAiTone = { hz ->
+                                    viewModel.applyToneMatchFromPitch(hz)
+                                    navController.navigate(StudioRoute.CreateVoice.route)
+                                },
                                 onSaveProfile = viewModel::saveCloneProfile,
                                 onDeleteProfile = viewModel::deleteCloneProfile,
                             )

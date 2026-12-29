@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -57,6 +58,7 @@ fun HomeScreen(
     activeModel: InstalledModelEntity?,
     recentProjects: List<VoiceProjectEntity>,
     onCreateNewVoice: () -> Unit,
+    onRecordOwnVoice: () -> Unit,
     onOpenProject: (VoiceProjectEntity) -> Unit,
     onDownloadModel: (KokoroModelVariant) -> Unit,
     onCancelDownload: () -> Unit,
@@ -107,7 +109,7 @@ fun HomeScreen(
 
                     Spacer(Modifier.height(16.dp))
                     GradientActionButton(
-                        text = "Create New Voice",
+                        text = "Create AI Voiceover",
                         onClick = onCreateNewVoice,
                         icon = {
                             Icon(
@@ -117,6 +119,16 @@ fun HomeScreen(
                             )
                         },
                     )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onRecordOwnVoice,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AhilyaColors.CyanHighlight),
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Record My Real Voice (माइक से रिकॉर्ड करें)")
+                    }
                 }
             }
         }

@@ -31,6 +31,9 @@ class StudioStorageManager(private val context: Context) {
     val voiceSamplesDir: File
         get() = File(appContext.filesDir, "voice_samples").apply { mkdirs() }
 
+    val realVoicesDir: File
+        get() = File(appContext.filesDir, "real_voices").apply { mkdirs() }
+
     val modelCacheDir: File
         get() = File(appContext.cacheDir, "mediapipe_tts_cache").apply { mkdirs() }
 
@@ -53,7 +56,7 @@ class StudioStorageManager(private val context: Context) {
     fun inspectStorage(): StorageSummary {
         return StorageSummary(
             modelsBytes = directorySize(modelsDir),
-            projectsBytes = directorySize(projectsDir),
+            projectsBytes = directorySize(projectsDir) + directorySize(realVoicesDir) + directorySize(voiceSamplesDir),
             exportsBytes = directorySize(exportsDir),
             cacheBytes = directorySize(appContext.cacheDir),
             availableDeviceBytes = getAvailableInternalBytes(),

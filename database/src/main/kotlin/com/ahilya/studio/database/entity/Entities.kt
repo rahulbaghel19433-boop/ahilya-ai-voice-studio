@@ -75,3 +75,18 @@ data class VoiceCloneProfileEntity(
     val engineCapabilityStatus: String,
     val createdAtEpochMs: Long,
 )
+
+@Entity(tableName = "real_voice_recordings")
+data class RealVoiceRecordingEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val title: String,
+    val filePath: String,
+    val durationMillis: Long,
+    val sampleRateHz: Int,
+    val estimatedPitchHz: Float,
+    val rmsDbfs: Float,
+    val snrDb: Float,
+    val isEnhanced: Boolean = false,
+    val createdAtEpochMs: Long,
+)

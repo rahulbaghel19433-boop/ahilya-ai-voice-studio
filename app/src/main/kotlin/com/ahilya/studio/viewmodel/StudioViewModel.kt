@@ -16,6 +16,7 @@ import com.ahilya.studio.aiengine.DeviceHardwareCapability
 import com.ahilya.studio.audioeditor.EditedAudioSnapshot
 import com.ahilya.studio.audioeditor.LivePcmStreamPlayer
 import com.ahilya.studio.audioeditor.PlaybackState
+import com.ahilya.studio.audioprocessing.AudioDspProcessor
 import com.ahilya.studio.audioprocessing.StreamingWavWriter
 import com.ahilya.studio.audioprocessing.WavCodec
 import com.ahilya.studio.core.model.AppResult
@@ -34,6 +35,7 @@ import com.ahilya.studio.core.util.DurationEstimator
 import com.ahilya.studio.database.entity.GenerationJobEntity
 import com.ahilya.studio.database.entity.InstalledModelEntity
 import com.ahilya.studio.database.entity.PronunciationRuleEntity
+import com.ahilya.studio.database.entity.RealVoiceRecordingEntity
 import com.ahilya.studio.database.entity.VoiceCloneProfileEntity
 import com.ahilya.studio.database.entity.VoiceProjectEntity
 import com.ahilya.studio.database.preferences.StudioPreferences
@@ -67,13 +69,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import kotlin.math.sqrt
 
 data class StudioUiState(
     val currentProjectId: Long? = null,
     val projectTitle: String = "मेरी पहली कहानी",
     val scriptText: String = "नमस्ते! अहिल्या एआई वॉइस स्टूडियो में आपका स्वागत है। आज 28/12/2026 को हम एक नई कहानी शुरू कर रहे हैं।",
     val selectedLanguage: StudioLanguage = StudioLanguage.HINDI,
-    val selectedVoice: VoiceProfile = VoiceCatalog.findById("hf_alpha_natural"),
+    val selectedVoice: VoiceProfile = VoiceCatalog.findById("hm_omega_deep"),
     val selectedEmotion: EmotionCategory = EmotionCategory.STORYTELLING,
     val voiceControls: VoiceControlSettings = VoiceControlSettings(),
     val speakerVoiceMap: Map<String, String> = emptyMap(),
@@ -81,6 +84,7 @@ data class StudioUiState(
     val canUndoScript: Boolean = false,
     val canRedoScript: Boolean = false,
     val lastAutoSaveTimeMs: Long? = null,
+    val createScreenMode: Int = 0, // 0 = AI Voiceover, 1 = Real Voice Mic Recorder
 
     // Generation state
     val isGenerating: Boolean = false,
@@ -94,6 +98,18 @@ data class StudioUiState(
     val wordTimestamps: List<WordAlignmentMark> = emptyList(),
     val lastExportedResult: ExportedAudioResult? = null,
     val activeBackgroundJobId: String? = null,
+
+    // Real Voice Mic Recorder state
+    val isRecordingRealVoice: Boolean = false,
+    val recordingElapsedMs: Long = 0L,
+    val recordingLiveLevel: Float = 0f,
+    val recordedRealVoicePath: String? = null,
+    val recordedRealVoiceRawPath: String? = null,
+    val recordedRealVoicePeaks: List<Float> = emptyList(),
+    val recordedRealVoiceDurationMs: Long = 0L,
+    val recordedRealVoiceEnhanced: Boolean = false,
+    val recordedRealVoicePitchHz: Float = 0f,
+    val recordedRealVoiceQuality: AudioQualityReport? = null,
 
     // Voice library preview
     val previewingVoiceId: String? = null,
@@ -115,6 +131,7 @@ data class StudioUiState(
     val isRecordingCloneSample: Boolean = false,
     val recordedSamplePath: String? = null,
     val cloneQualityReport: AudioQualityReport? = null,
+    val cloneSamplePitchHz: Float = 0f,
     val cloneConsentConfirmed: Boolean = false,
 )
 
@@ -158,6 +175,10 @@ class StudioViewModel(
         container.database.voiceCloneProfileDao().observeAll()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val realVoiceRecordings: StateFlow<List<RealVoiceRecordingEntity>> =
+        container.database.realVoiceRecordingDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val playbackState: StateFlow<PlaybackState> = container.audioPlayer.state
 
     private val undoStack = ArrayDeque<String>()
@@ -170,6 +191,7 @@ class StudioViewModel(
     private var liveStreamJob: Job? = null
     private var liveStreamPlayer: LivePcmStreamPlayer? = null
     private var recordingJob: Job? = null
+    private var realVoiceRecordingJob: Job? = null
 
     init {
         refreshDiagnostics()
@@ -1051,6 +1073,247 @@ class StudioViewModel(
         }
     }
 
+    // --- REAL VOICE RECORDER & SAVED REAL VOICES ---
+    fun setCreateScreenMode(mode: Int) {
+        _uiState.update { it.copy(createScreenMode = mode.coerceIn(0, 1)) }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startRecordingRealVoice() {
+        if (realVoiceRecordingJob?.isActive == true) return
+        container.audioPlayer.stop()
+        val rawFile = File(container.storageManager.realVoicesDir, "real_raw_${System.currentTimeMillis()}.wav")
+        _uiState.update {
+            it.copy(
+                isRecordingRealVoice = true,
+                recordingElapsedMs = 0L,
+                recordingLiveLevel = 0f,
+                recordedRealVoicePath = null,
+                recordedRealVoiceRawPath = null,
+                recordedRealVoicePeaks = emptyList(),
+                recordedRealVoiceDurationMs = 0L,
+                recordedRealVoiceEnhanced = false,
+                recordedRealVoicePitchHz = 0f,
+                recordedRealVoiceQuality = null,
+            )
+        }
+
+        realVoiceRecordingJob = viewModelScope.launch(Dispatchers.IO) {
+            val sampleRate = WavCodec.STUDIO_SAMPLE_RATE
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(4096)
+
+            var recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf,
+                )
+            }.getOrNull()
+
+            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { recorder?.release() }
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf,
+                )
+            }
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                _uiState.update { it.copy(isRecordingRealVoice = false) }
+                _toastEvents.tryEmit("Microphone initialization failed.")
+                return@launch
+            }
+
+            val startMs = System.currentTimeMillis()
+            try {
+                recorder.startRecording()
+                val buf = ShortArray(minBuf / 2)
+                StreamingWavWriter(rawFile, sampleRate).use { writer ->
+                    while (isActive && _uiState.value.isRecordingRealVoice) {
+                        val read = recorder.read(buf, 0, buf.size)
+                        if (read > 0) {
+                            var sumSq = 0.0
+                            val floats = FloatArray(read) { i ->
+                                val v = buf[i] / 32768f
+                                sumSq += (v * v).toDouble()
+                                v
+                            }
+                            writer.writeFloatSamples(floats)
+                            val rms = sqrt(sumSq / read).toFloat()
+                            val level = (rms * 5.0f).coerceIn(0f, 1f)
+                            _uiState.update {
+                                it.copy(
+                                    recordingElapsedMs = System.currentTimeMillis() - startMs,
+                                    recordingLiveLevel = level,
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+            }
+
+            if (!rawFile.exists() || rawFile.length() <= 44L) {
+                _uiState.update { it.copy(isRecordingRealVoice = false, recordingLiveLevel = 0f) }
+                _toastEvents.tryEmit("Recording was empty.")
+                return@launch
+            }
+
+            val meta = WavCodec.inspectWav(rawFile)
+            val peaks = WavCodec.extractWaveformPeaks(rawFile, 96)
+            val report = VoiceCloneSampleAnalyzer.analyzeWavFile(rawFile)
+            val pitchHz = VoiceCloneSampleAnalyzer.estimateFundamentalPitchHz(rawFile)
+
+            _uiState.update {
+                it.copy(
+                    isRecordingRealVoice = false,
+                    recordingLiveLevel = 0f,
+                    recordedRealVoiceRawPath = rawFile.absolutePath,
+                    recordedRealVoicePath = rawFile.absolutePath,
+                    recordedRealVoicePeaks = peaks,
+                    recordedRealVoiceDurationMs = meta.durationMillis,
+                    recordedRealVoiceEnhanced = false,
+                    recordedRealVoicePitchHz = pitchHz,
+                    recordedRealVoiceQuality = report,
+                )
+            }
+        }
+    }
+
+    fun stopRecordingRealVoice() {
+        _uiState.update { it.copy(isRecordingRealVoice = false, recordingLiveLevel = 0f) }
+    }
+
+    fun toggleEnhanceRecordedVoice(enable: Boolean) {
+        val state = _uiState.value
+        val rawPath = state.recordedRealVoiceRawPath ?: return
+        val rawFile = File(rawPath)
+        if (!rawFile.exists()) return
+
+        if (!enable) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val meta = WavCodec.inspectWav(rawFile)
+                val peaks = WavCodec.extractWaveformPeaks(rawFile, 96)
+                _uiState.update {
+                    it.copy(
+                        recordedRealVoicePath = rawFile.absolutePath,
+                        recordedRealVoicePeaks = peaks,
+                        recordedRealVoiceDurationMs = meta.durationMillis,
+                        recordedRealVoiceEnhanced = false,
+                    )
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val (samples, sr) = WavCodec.readWavMonoFloat(rawFile)
+                val enhanced = AudioDspProcessor.enhanceRecordedVoice(samples, sr)
+                val enhFile = File(
+                    rawFile.parentFile,
+                    rawFile.nameWithoutExtension.replace("real_raw_", "real_studio_") + ".wav",
+                )
+                WavCodec.writeWavMonoFloat(enhFile, enhanced, sr)
+                val meta = WavCodec.inspectWav(enhFile)
+                val peaks = WavCodec.extractWaveformPeaks(enhFile, 96)
+                _uiState.update {
+                    it.copy(
+                        recordedRealVoicePath = enhFile.absolutePath,
+                        recordedRealVoicePeaks = peaks,
+                        recordedRealVoiceDurationMs = meta.durationMillis,
+                        recordedRealVoiceEnhanced = true,
+                    )
+                }
+                _toastEvents.tryEmit("Studio Mic Enhancement applied!")
+            } catch (t: Throwable) {
+                _toastEvents.tryEmit("Enhance failed: ${t.message}")
+            }
+        }
+    }
+
+    fun saveRecordedRealVoice(customTitle: String) {
+        val state = _uiState.value
+        val activePath = state.recordedRealVoicePath ?: return
+        val file = File(activePath)
+        if (!file.exists()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = VoiceCloneSampleAnalyzer.analyzeWavFile(file)
+            val pitch = if (state.recordedRealVoicePitchHz > 0f) {
+                state.recordedRealVoicePitchHz
+            } else {
+                VoiceCloneSampleAnalyzer.estimateFundamentalPitchHz(file)
+            }
+            val meta = WavCodec.inspectWav(file)
+            val cleanTitle = customTitle.trim().ifBlank { "मेरी असली आवाज़ (${meta.durationMillis / 1000}s)" }
+            val permanentFile = File(
+                container.storageManager.realVoicesDir,
+                "saved_${System.currentTimeMillis()}.wav",
+            )
+            file.copyTo(permanentFile, overwrite = true)
+
+            container.database.realVoiceRecordingDao().upsert(
+                RealVoiceRecordingEntity(
+                    title = cleanTitle,
+                    filePath = permanentFile.absolutePath,
+                    durationMillis = meta.durationMillis,
+                    sampleRateHz = meta.sampleRateHz,
+                    estimatedPitchHz = pitch,
+                    rmsDbfs = report.rmsDbfs,
+                    snrDb = report.estimatedSnrDb,
+                    isEnhanced = state.recordedRealVoiceEnhanced,
+                    createdAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+            refreshDiagnostics()
+            _toastEvents.tryEmit("रियल आवाज़ \"$cleanTitle\" सेव हो गई!")
+        }
+    }
+
+    fun deleteRealVoiceRecording(recording: RealVoiceRecordingEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (playbackState.value.loadedFilePath == recording.filePath) {
+                container.audioPlayer.stop()
+            }
+            container.storageManager.deleteFileQuietly(recording.filePath)
+            container.database.realVoiceRecordingDao().deleteById(recording.id)
+            refreshDiagnostics()
+            _toastEvents.tryEmit("Recording deleted")
+        }
+    }
+
+    fun applyToneMatchFromPitch(pitchHz: Float) {
+        val suggestion = VoiceCloneSampleAnalyzer.suggestToneMatch(pitchHz)
+        val matchedVoice = VoiceCatalog.findById(suggestion.recommendedVoiceId)
+        val updatedControls = _uiState.value.voiceControls.copy(pitchSemitones = suggestion.pitchOffsetSemitones).clamped()
+        _uiState.update {
+            it.copy(
+                selectedVoice = matchedVoice,
+                voiceControls = updatedControls,
+                createScreenMode = 0,
+            )
+        }
+        viewModelScope.launch {
+            container.preferencesRepository.setDefaultVoiceId(matchedVoice.id)
+            container.preferencesRepository.updateVoiceControls(updatedControls)
+        }
+        reanalyzeScript()
+        _toastEvents.tryEmit("Matched AI base voice (${matchedVoice.displayName.substringBefore(" (")}) at ${String.format("%+.1f st", suggestion.pitchOffsetSemitones)}")
+    }
+
     // --- VOICE CLONING MODULE ---
     fun setCloneConsent(confirmed: Boolean) {
         _uiState.update { it.copy(cloneConsentConfirmed = confirmed) }
@@ -1060,7 +1323,14 @@ class StudioViewModel(
     fun startRecordingCloneSample() {
         if (recordingJob?.isActive == true) return
         val outFile = File(container.storageManager.voiceSamplesDir, "sample_${System.currentTimeMillis()}.wav")
-        _uiState.update { it.copy(isRecordingCloneSample = true, recordedSamplePath = null, cloneQualityReport = null) }
+        _uiState.update {
+            it.copy(
+                isRecordingCloneSample = true,
+                recordedSamplePath = null,
+                cloneQualityReport = null,
+                cloneSamplePitchHz = 0f,
+            )
+        }
 
         recordingJob = viewModelScope.launch(Dispatchers.IO) {
             val sampleRate = WavCodec.STUDIO_SAMPLE_RATE
@@ -1103,11 +1373,13 @@ class StudioViewModel(
             }
 
             val report = VoiceCloneSampleAnalyzer.analyzeWavFile(outFile)
+            val pitchHz = VoiceCloneSampleAnalyzer.estimateFundamentalPitchHz(outFile)
             _uiState.update {
                 it.copy(
                     isRecordingCloneSample = false,
                     recordedSamplePath = outFile.absolutePath,
                     cloneQualityReport = report,
+                    cloneSamplePitchHz = pitchHz,
                 )
             }
         }
@@ -1125,8 +1397,13 @@ class StudioViewModel(
                     outFile.outputStream().use { output -> input.copyTo(output) }
                 }
                 val report = VoiceCloneSampleAnalyzer.analyzeWavFile(outFile)
+                val pitchHz = VoiceCloneSampleAnalyzer.estimateFundamentalPitchHz(outFile)
                 _uiState.update {
-                    it.copy(recordedSamplePath = outFile.absolutePath, cloneQualityReport = report)
+                    it.copy(
+                        recordedSamplePath = outFile.absolutePath,
+                        cloneQualityReport = report,
+                        cloneSamplePitchHz = pitchHz,
+                    )
                 }
             } catch (t: Throwable) {
                 _toastEvents.tryEmit("Could not read WAV file: ${t.message}")
@@ -1193,6 +1470,7 @@ class StudioViewModel(
     override fun onCleared() {
         super.onCleared()
         stopLiveStreamPreview()
+        stopRecordingRealVoice()
         container.audioPlayer.stop()
         container.kokoroTtsEngine.release()
         container.systemTtsFallback.release()

@@ -112,9 +112,13 @@ class AndroidSystemTtsFallback(
         try {
             val locale = Locale.forLanguageTag(voice.bcp47Locale)
             engine.language = locale
+            val matchedVoice = selectSystemVoice(engine, locale, voice.gender)
+            if (matchedVoice != null) {
+                engine.voice = matchedVoice
+            }
             engine.setSpeechRate(segment.effectiveSpeed.coerceIn(0.5f, 2.0f))
 
-            val basePitch = if (voice.gender == VoiceGender.MALE) 0.90f else 1.05f
+            val basePitch = if (voice.gender == VoiceGender.MALE && matchedVoice == null) 0.84f else 1.0f
             val pitchRatio = (basePitch * Math.pow(2.0, (segment.effectivePitchSemitones / 12.0))).toFloat()
             engine.setPitch(pitchRatio.coerceIn(0.5f, 2.0f))
 
@@ -215,5 +219,37 @@ class AndroidSystemTtsFallback(
         runCatching { androidTts?.shutdown() }
         androidTts = null
         isReady = false
+    }
+
+    private fun selectSystemVoice(
+        engine: TextToSpeech,
+        locale: Locale,
+        gender: VoiceGender,
+    ): android.speech.tts.Voice? {
+        val allVoices = runCatching { engine.voices }.getOrNull() ?: return null
+        val targetLang = locale.language.lowercase()
+        val matching = allVoices
+            .filter { it.locale?.language?.lowercase() == targetLang }
+            .sortedBy { it.name }
+        if (matching.isEmpty()) return null
+
+        val offlineFirst = matching.filter { !it.isNetworkConnectionRequired }.ifEmpty { matching }
+        val maleMarkers = listOf("male", "-hid-", "-hic-", "-iol-", "-iom-", "-gbd-", "-tpd-", "#male", "_m_")
+        val femaleMarkers = listOf("female", "-hie-", "-hia-", "-sfg-", "-tpf-", "-gba-", "#female", "_f_")
+
+        val wantedMarkers = if (gender == VoiceGender.MALE) maleMarkers else femaleMarkers
+        val directMatch = offlineFirst.firstOrNull { voice ->
+            val lower = voice.name.lowercase()
+            wantedMarkers.any { lower.contains(it) } ||
+                voice.features?.any { f -> f.lowercase().contains(if (gender == VoiceGender.MALE) "male" else "female") && (gender == VoiceGender.MALE || !f.lowercase().contains("male") || f.lowercase().contains("female")) } == true
+        }
+        if (directMatch != null) return directMatch
+
+        // Fallback when OS voices lack explicit gender tags: pick distinct local voice by index if available
+        return if (gender == VoiceGender.MALE && offlineFirst.size >= 2) {
+            offlineFirst[1]
+        } else {
+            offlineFirst.firstOrNull()
+        }
     }
 }

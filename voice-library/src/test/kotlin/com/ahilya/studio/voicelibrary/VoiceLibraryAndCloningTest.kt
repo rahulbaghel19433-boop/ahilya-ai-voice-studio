@@ -42,6 +42,18 @@ class VoiceLibraryAndCloningTest {
             assertTrue(goodReport.rmsDbfs > -20f)
             assertEquals(0f, goodReport.clippingRatio, 0.001f)
 
+            val pitch = VoiceCloneSampleAnalyzer.estimateFundamentalPitchHz(goodWav)
+            assertTrue("Expected ~220Hz pitch, got $pitch", pitch in 200f..240f)
+            val femaleSuggestion = VoiceCloneSampleAnalyzer.suggestToneMatch(pitch)
+            assertEquals("hf_alpha_natural", femaleSuggestion.recommendedVoiceId)
+
+            val maleWav = File(dir, "male.wav")
+            writeToneWav(maleWav, sr, durationSec = 2, freqHz = 120.0)
+            val malePitch = VoiceCloneSampleAnalyzer.estimateFundamentalPitchHz(maleWav)
+            assertTrue("Expected ~120Hz pitch, got $malePitch", malePitch in 108f..132f)
+            val maleSuggestion = VoiceCloneSampleAnalyzer.suggestToneMatch(malePitch)
+            assertEquals("hm_omega_deep", maleSuggestion.recommendedVoiceId)
+
             val shortReport = VoiceCloneSampleAnalyzer.analyzeWavFile(shortWav)
             assertFalse(shortReport.passedMinimumQuality)
         } finally {
@@ -49,12 +61,12 @@ class VoiceLibraryAndCloningTest {
         }
     }
 
-    private fun writeToneWav(file: File, sampleRate: Int, durationSec: Int) {
+    private fun writeToneWav(file: File, sampleRate: Int, durationSec: Int, freqHz: Double = 220.0) {
         val frames = sampleRate * durationSec
         val pcmBytes = ByteArray(frames * 2)
         val pcmBuf = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
-            val amp = (0.25 * sin(2.0 * PI * 220.0 * i / sampleRate) * 32767.0).toInt().toShort()
+            val amp = (0.25 * sin(2.0 * PI * freqHz * i / sampleRate) * 32767.0).toInt().toShort()
             pcmBuf.putShort(amp)
         }
         val hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

@@ -46,6 +46,9 @@ class MediaPipeKokoroTtsEngine(
     private var currentSpeakingRate: Float = 1.0f
 
     @Volatile
+    private var voiceLocaleMap: Map<String, String> = emptyMap()
+
+    @Volatile
     private var lastStatus: RuntimeEngineStatus = RuntimeEngineStatus(
         activeBackend = null,
         loadedModelPath = null,
@@ -85,11 +88,12 @@ class MediaPipeKokoroTtsEngine(
                 currentModelPath = modelPath
                 currentDelegate = Delegate.GPU
                 currentSpeakingRate = 1.0f
-                val voiceCount = runCatching { instance.listVoices().size }.getOrDefault(54)
+                val voices = runCatching { instance.listVoices() }.getOrDefault(emptyList())
+                voiceLocaleMap = voices.associate { it.voiceId to it.locale }
                 lastStatus = RuntimeEngineStatus(
                     activeBackend = EngineBackendMode.KOKORO_GPU,
                     loadedModelPath = modelPath,
-                    loadedVoiceCount = voiceCount,
+                    loadedVoiceCount = if (voices.isNotEmpty()) voices.size else 54,
                 )
                 return@withContext Result.success(lastStatus)
             }
@@ -102,14 +106,15 @@ class MediaPipeKokoroTtsEngine(
                 currentModelPath = modelPath
                 currentDelegate = Delegate.CPU
                 currentSpeakingRate = 1.0f
-                val voiceCount = runCatching { instance.listVoices().size }.getOrDefault(54)
+                val voices = runCatching { instance.listVoices() }.getOrDefault(emptyList())
+                voiceLocaleMap = voices.associate { it.voiceId to it.locale }
                 val fallbackNotice = if (gpuErrorMsg != null) {
                     "GPU delegate unavailable ($gpuErrorMsg). Running safely on CPU (XNNPACK)."
                 } else null
                 lastStatus = RuntimeEngineStatus(
                     activeBackend = EngineBackendMode.KOKORO_CPU,
                     loadedModelPath = modelPath,
-                    loadedVoiceCount = voiceCount,
+                    loadedVoiceCount = if (voices.isNotEmpty()) voices.size else 54,
                     gpuFallbackNotice = fallbackNotice,
                 )
                 return@withContext Result.success(lastStatus)
@@ -137,9 +142,10 @@ class MediaPipeKokoroTtsEngine(
 
             val startNs = System.nanoTime()
             return@withContext runCatching {
+                val resolvedLocale = voiceLocaleMap[voice.kokoroVoiceId]
                 val result = activeTts.synthesizeAsync(
                     segment.normalizedText,
-                    SynthesisOptions(voice.kokoroVoiceId, null),
+                    SynthesisOptions(voice.kokoroVoiceId, resolvedLocale),
                 )
                 val shaped = AudioDspProcessor.processSegment(
                     samples = result.samples,
@@ -186,9 +192,10 @@ class MediaPipeKokoroTtsEngine(
             val activeTts = prepareInstanceForSegment(segment, voice)
                 ?: throw IllegalStateException("Kokoro-82M engine is not initialized.")
 
+            val resolvedLocale = voiceLocaleMap[voice.kokoroVoiceId]
             activeTts.synthesizeStream(
                 segment.normalizedText,
-                SynthesisOptions(voice.kokoroVoiceId, null),
+                SynthesisOptions(voice.kokoroVoiceId, resolvedLocale),
             ).collect { chunk ->
                 val shaped = AudioDspProcessor.processSegment(
                     samples = chunk.samples,
@@ -238,6 +245,9 @@ class MediaPipeKokoroTtsEngine(
             currentModelPath = activeModelPath
             currentDelegate = activeDelegate
             currentSpeakingRate = targetRate
+            voiceLocaleMap = runCatching { reloaded.listVoices() }
+                .getOrDefault(emptyList())
+                .associate { it.voiceId to it.locale }
             reloaded
         } else {
             existing
@@ -258,6 +268,7 @@ class MediaPipeKokoroTtsEngine(
         defaultVoiceId: String,
         speakingRate: Float,
     ): TextToSpeech {
+        val cacheDir = storageManager.modelCacheDir.apply { mkdirs() }
         val options = TextToSpeechOptions(
             baseOptions = BaseOptions.builder()
                 .setModelAssetPath(modelPath)
@@ -265,7 +276,7 @@ class MediaPipeKokoroTtsEngine(
                 .build(),
             defaultVoiceId = defaultVoiceId,
             speakingRate = speakingRate.coerceIn(0.5f, 2.0f),
-            cacheDir = storageManager.modelCacheDir.absolutePath,
+            cacheDir = cacheDir.absolutePath,
         )
         return TextToSpeech.create(options)
     }
