@@ -12,8 +12,10 @@ import com.ahilya.studio.script.ScriptIntelligenceEngine
 import com.ahilya.studio.storage.ModelDownloadManager
 import com.ahilya.studio.storage.StudioStorageManager
 import com.ahilya.studio.ttsengine.AndroidSystemTtsFallback
+import com.ahilya.studio.ttsengine.ElevenLabsCloudClient
 import com.ahilya.studio.ttsengine.LongAudioOrchestrator
 import com.ahilya.studio.ttsengine.MediaPipeKokoroTtsEngine
+import com.ahilya.studio.ttsengine.PocketHindiOnnxEngine
 
 class StudioContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -30,7 +32,9 @@ class StudioContainer(context: Context) {
     )
     val scriptEngine = ScriptIntelligenceEngine()
     val kokoroTtsEngine = MediaPipeKokoroTtsEngine(storageManager)
+    val pocketCloningEngine by lazy { PocketHindiOnnxEngine(storageManager.pocketVoiceCacheDir) }
     val systemTtsFallback = AndroidSystemTtsFallback(appContext, storageManager)
+    val elevenLabsClient = ElevenLabsCloudClient(storageManager)
     val longAudioOrchestrator = LongAudioOrchestrator(appContext, database, storageManager)
     val audioPlayer = StudioAudioPlayer(appContext)
     val audioEditorProcessor = AudioEditorProcessor(appContext, storageManager)

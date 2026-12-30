@@ -43,6 +43,8 @@ dependencies {
 
     // Official Google AI Edge MediaPipe Audio Tasks (includes TextToSpeech for Kokoro-82M .litertlm)
     implementation(libs.mediapipe.tasks.audio)
+    // Microsoft ONNX Runtime Android for Pocket TTS Hindi Zero-Shot Voice Cloning (106 MB int4 ONNX)
+    implementation(libs.onnxruntime.android)
 
     testImplementation(libs.junit)
 }

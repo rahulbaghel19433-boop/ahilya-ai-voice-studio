@@ -21,13 +21,17 @@ private val Context.studioDataStore: DataStore<Preferences> by preferencesDataSt
 )
 
 data class StudioPreferences(
-    val preferredBackend: EngineBackendMode = EngineBackendMode.KOKORO_GPU,
+    val preferredBackend: EngineBackendMode = EngineBackendMode.KOKORO_CPU,
     val allowSystemTtsFallback: Boolean = true,
-    val defaultVoiceId: String = "hf_alpha_natural",
+    val defaultVoiceId: String = "hm_omega_deep",
     val voiceControls: VoiceControlSettings = VoiceControlSettings(),
     val autoSaveScript: Boolean = true,
     val autoDetectEmotionPerSegment: Boolean = true,
     val studioUiLanguage: String = "hi",
+    val useElevenLabsCloud: Boolean = false,
+    val elevenLabsApiKey: String = "",
+    val elevenLabsModelId: String = "eleven_multilingual_v2",
+    val selectedElevenLabsVoiceId: String = "",
 )
 
 class StudioPreferencesRepository(context: Context) {
@@ -50,12 +54,16 @@ class StudioPreferencesRepository(context: Context) {
         val AUTO_SAVE = booleanPreferencesKey("auto_save_script")
         val AUTO_EMOTION = booleanPreferencesKey("auto_detect_emotion")
         val UI_LANG = stringPreferencesKey("studio_ui_lang")
+        val USE_ELEVENLABS = booleanPreferencesKey("use_elevenlabs_cloud")
+        val ELEVENLABS_API_KEY = stringPreferencesKey("elevenlabs_api_key")
+        val ELEVENLABS_MODEL_ID = stringPreferencesKey("elevenlabs_model_id")
+        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
     }
 
     val preferencesFlow: Flow<StudioPreferences> = dataStore.data.map { prefs ->
         val backend = prefs[Keys.BACKEND]?.let {
             runCatching { EngineBackendMode.valueOf(it) }.getOrNull()
-        } ?: EngineBackendMode.KOKORO_GPU
+        } ?: EngineBackendMode.KOKORO_CPU
 
         val format = prefs[Keys.FORMAT]?.let {
             runCatching { AudioOutputFormat.valueOf(it) }.getOrNull()
@@ -68,7 +76,7 @@ class StudioPreferencesRepository(context: Context) {
         StudioPreferences(
             preferredBackend = backend,
             allowSystemTtsFallback = prefs[Keys.ALLOW_FALLBACK] ?: true,
-            defaultVoiceId = prefs[Keys.DEFAULT_VOICE] ?: "hf_alpha_natural",
+            defaultVoiceId = prefs[Keys.DEFAULT_VOICE] ?: "hm_omega_deep",
             voiceControls = VoiceControlSettings(
                 speed = prefs[Keys.SPEED] ?: 1.0f,
                 pitchSemitones = prefs[Keys.PITCH] ?: 0.0f,
@@ -84,6 +92,10 @@ class StudioPreferencesRepository(context: Context) {
             autoSaveScript = prefs[Keys.AUTO_SAVE] ?: true,
             autoDetectEmotionPerSegment = prefs[Keys.AUTO_EMOTION] ?: true,
             studioUiLanguage = prefs[Keys.UI_LANG] ?: "hi",
+            useElevenLabsCloud = prefs[Keys.USE_ELEVENLABS] ?: false,
+            elevenLabsApiKey = prefs[Keys.ELEVENLABS_API_KEY] ?: "",
+            elevenLabsModelId = prefs[Keys.ELEVENLABS_MODEL_ID] ?: "eleven_multilingual_v2",
+            selectedElevenLabsVoiceId = prefs[Keys.ELEVENLABS_VOICE_ID] ?: "",
         )
     }
 
@@ -121,5 +133,21 @@ class StudioPreferencesRepository(context: Context) {
 
     suspend fun setAutoSave(enabled: Boolean) {
         dataStore.edit { it[Keys.AUTO_SAVE] = enabled }
+    }
+
+    suspend fun setUseElevenLabsCloud(enabled: Boolean) {
+        dataStore.edit { it[Keys.USE_ELEVENLABS] = enabled }
+    }
+
+    suspend fun setElevenLabsApiKey(apiKey: String) {
+        dataStore.edit { it[Keys.ELEVENLABS_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setElevenLabsModelId(modelId: String) {
+        dataStore.edit { it[Keys.ELEVENLABS_MODEL_ID] = modelId }
+    }
+
+    suspend fun setSelectedElevenLabsVoiceId(voiceId: String) {
+        dataStore.edit { it[Keys.ELEVENLABS_VOICE_ID] = voiceId }
     }
 }

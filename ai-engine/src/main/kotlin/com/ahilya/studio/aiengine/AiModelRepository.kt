@@ -51,6 +51,36 @@ object KokoroModelCatalog {
     fun findById(id: String): KokoroModelVariant? = allVariants.firstOrNull { it.id == id }
 }
 
+object PocketHindiCloningCatalog {
+    const val BUNDLE_ID = "pocket_tts_hindi_cloning_int4"
+    const val DISPLAY_NAME = "Pocket TTS Hindi Cloning (100% Free Offline • 106 MB)"
+    const val VERSION = "1.0.0-onnx-int4"
+    const val EXPECTED_TOTAL_BYTES = 107_000_000L
+    private const val HF_BASE = "https://huggingface.co/prasadvittaldev/pocket-tts-hindi-onnx-int4/resolve/main"
+
+    val bundleFiles: List<ModelDownloadManager.BundleFileSpec> = listOf(
+        ModelDownloadManager.BundleFileSpec("bundle.json", "$HF_BASE/bundle.json", 10_000L, 24_361L),
+        ModelDownloadManager.BundleFileSpec("tokenizer.model", "$HF_BASE/tokenizer.model", 200_000L, 329_000L),
+        ModelDownloadManager.BundleFileSpec("bos_before_voice.npy", "$HF_BASE/bos_before_voice.npy", 1_000L, 4_224L),
+        ModelDownloadManager.BundleFileSpec("text_conditioner.onnx", "$HF_BASE/text_conditioner.onnx", 10_000_000L, 16_300_000L),
+        ModelDownloadManager.BundleFileSpec("mimi_encoder_int8.onnx", "$HF_BASE/mimi_encoder_int8.onnx", 15_000_000L, 20_700_000L),
+        ModelDownloadManager.BundleFileSpec("flow_lm_main_int4.onnx", "$HF_BASE/flow_lm_main_int4.onnx", 30_000_000L, 40_800_000L),
+        ModelDownloadManager.BundleFileSpec("flow_lm_flow_int8.onnx", "$HF_BASE/flow_lm_flow_int8.onnx", 7_000_000L, 10_000_000L),
+        ModelDownloadManager.BundleFileSpec("mimi_decoder_int8.onnx", "$HF_BASE/mimi_decoder_int8.onnx", 16_000_000L, 22_600_000L),
+    )
+
+    val asModelVariant = KokoroModelVariant(
+        id = BUNDLE_ID,
+        fileName = "pocket_hindi_v1",
+        displayName = DISPLAY_NAME,
+        description = "100% Free & Offline Zero-Shot Hindi Voice Cloning (Apache/MIT/IndicVoices-CC-BY-4.0). Record 5-12s of any consenting voice to generate realistic Hindi speech offline.",
+        downloadUrl = HF_BASE,
+        expectedSizeBytes = EXPECTED_TOTAL_BYTES,
+        version = VERSION,
+        recommendedForGpu = false,
+    )
+}
+
 class AiModelRepository(
     private val context: Context,
     private val modelDao: InstalledModelDao,
@@ -136,6 +166,30 @@ class AiModelRepository(
         }
     }
 
+    fun isPocketCloningReady(): Boolean {
+        val dir = storageManager.pocketCloningDir
+        return PocketHindiCloningCatalog.bundleFiles.all { spec ->
+            val f = File(dir, spec.fileName)
+            f.exists() && f.length() >= spec.minSizeBytes
+        }
+    }
+
+    fun getPocketCloningDir(): File? =
+        if (isPocketCloningReady()) storageManager.pocketCloningDir else null
+
+    fun downloadAndRegisterPocketCloning(): Flow<ModelDownloadState> =
+        downloadManager.downloadMultiFileBundle(
+            bundleId = PocketHindiCloningCatalog.BUNDLE_ID,
+            targetDir = storageManager.pocketCloningDir,
+            files = PocketHindiCloningCatalog.bundleFiles,
+            expectedTotalBytes = PocketHindiCloningCatalog.EXPECTED_TOTAL_BYTES,
+        )
+
+    fun deletePocketCloning() {
+        storageManager.pocketCloningDir.deleteRecursively()
+        storageManager.pocketVoiceCacheDir.deleteRecursively()
+    }
+
     fun probeDeviceHardware(): DeviceHardwareCapability {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
@@ -159,7 +213,7 @@ class AiModelRepository(
             availableRamMb = availMb,
             isLowRamDevice = activityManager.isLowRamDevice || totalMb <= 4096L,
             hasOpenClLibrary = openClExists,
-            gpuRecommended = isArm64 && openClExists,
+            gpuRecommended = isArm64 && openClExists && totalMb >= 5200L,
         )
     }
 }

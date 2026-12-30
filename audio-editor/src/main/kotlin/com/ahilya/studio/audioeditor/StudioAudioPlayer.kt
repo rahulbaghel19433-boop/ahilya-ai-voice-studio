@@ -115,7 +115,7 @@ class StudioAudioPlayer(private val context: Context) {
                     }
                     _state.value = _state.value.copy(positionMs = pos)
                 }
-                delay(50L)
+                delay(120L)
             }
         }
     }

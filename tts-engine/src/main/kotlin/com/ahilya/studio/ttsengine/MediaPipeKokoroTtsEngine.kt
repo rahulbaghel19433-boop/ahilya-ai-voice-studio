@@ -69,7 +69,10 @@ class MediaPipeKokoroTtsEngine(
 
             val requestedDelegate = when (preferredBackend) {
                 EngineBackendMode.KOKORO_GPU -> Delegate.GPU
-                EngineBackendMode.KOKORO_CPU, EngineBackendMode.SYSTEM_TTS_FALLBACK -> Delegate.CPU
+                EngineBackendMode.KOKORO_CPU,
+                EngineBackendMode.POCKET_HINDI_CLONING,
+                EngineBackendMode.SYSTEM_TTS_FALLBACK,
+                EngineBackendMode.CLOUD_ELEVENLABS_BYOK -> Delegate.CPU
             }
 
             if (tts != null && currentModelPath == modelPath && currentDelegate == requestedDelegate) {
@@ -147,8 +150,18 @@ class MediaPipeKokoroTtsEngine(
                     segment.normalizedText,
                     SynthesisOptions(voice.kokoroVoiceId, resolvedLocale),
                 )
+                val speed = segment.effectiveSpeed.coerceIn(0.5f, 2.0f)
+                val timeScaled = if (abs(speed - 1.0f) > 0.03f) {
+                    AudioDspProcessor.timeStretchWsola(
+                        samples = result.samples,
+                        sampleRateHz = result.sampleRateHz,
+                        stretchFactor = 1.0f / speed,
+                    )
+                } else {
+                    result.samples
+                }
                 val shaped = AudioDspProcessor.processSegment(
-                    samples = result.samples,
+                    samples = timeScaled,
                     sampleRateHz = result.sampleRateHz,
                     pitchSemitones = segment.effectivePitchSemitones,
                     warmthDb = segment.warmthDb,
@@ -157,13 +170,16 @@ class MediaPipeKokoroTtsEngine(
                     targetLufs = controls.targetLufs,
                     masteringPreset = controls.masteringPreset,
                 )
+                val timeScale = if (result.samples.isNotEmpty()) {
+                    shaped.size.toFloat() / result.samples.size.toFloat()
+                } else 1.0f
                 val marks = result.wordTimestamps.map { wt ->
                     WordAlignmentMark(
                         word = wt.word,
                         startChar = wt.startChar,
                         endChar = wt.endChar,
-                        startSec = wt.startSec,
-                        endSec = wt.endSec,
+                        startSec = wt.startSec * timeScale,
+                        endSec = wt.endSec * timeScale,
                         segmentIndex = segment.index,
                     )
                 }
@@ -193,12 +209,22 @@ class MediaPipeKokoroTtsEngine(
                 ?: throw IllegalStateException("Kokoro-82M engine is not initialized.")
 
             val resolvedLocale = voiceLocaleMap[voice.kokoroVoiceId]
+            val speed = segment.effectiveSpeed.coerceIn(0.5f, 2.0f)
             activeTts.synthesizeStream(
                 segment.normalizedText,
                 SynthesisOptions(voice.kokoroVoiceId, resolvedLocale),
             ).collect { chunk ->
+                val timeScaled = if (abs(speed - 1.0f) > 0.03f) {
+                    AudioDspProcessor.timeStretchWsola(
+                        samples = chunk.samples,
+                        sampleRateHz = chunk.sampleRateHz,
+                        stretchFactor = 1.0f / speed,
+                    )
+                } else {
+                    chunk.samples
+                }
                 val shaped = AudioDspProcessor.processSegment(
-                    samples = chunk.samples,
+                    samples = timeScaled,
                     sampleRateHz = chunk.sampleRateHz,
                     pitchSemitones = segment.effectivePitchSemitones,
                     warmthDb = segment.warmthDb,
@@ -207,13 +233,16 @@ class MediaPipeKokoroTtsEngine(
                     targetLufs = controls.targetLufs,
                     masteringPreset = controls.masteringPreset,
                 )
+                val timeScale = if (chunk.samples.isNotEmpty()) {
+                    shaped.size.toFloat() / chunk.samples.size.toFloat()
+                } else 1.0f
                 val marks = chunk.wordTimestamps.map { wt ->
                     WordAlignmentMark(
                         word = wt.word,
                         startChar = wt.startChar,
                         endChar = wt.endChar,
-                        startSec = wt.startSec,
-                        endSec = wt.endSec,
+                        startSec = wt.startSec * timeScale,
+                        endSec = wt.endSec * timeScale,
                         segmentIndex = segment.index,
                     )
                 }
@@ -233,26 +262,7 @@ class MediaPipeKokoroTtsEngine(
     private fun prepareInstanceForSegment(
         segment: ScriptSegmentPlan,
         voice: VoiceProfile,
-    ): TextToSpeech? {
-        val activeModelPath = currentModelPath ?: return null
-        val activeDelegate = currentDelegate ?: return null
-        val existing = tts ?: return null
-        val targetRate = segment.effectiveSpeed.coerceIn(0.5f, 2.0f)
-        return if (abs(currentSpeakingRate - targetRate) > 0.02f) {
-            closeInternal()
-            val reloaded = createInstance(activeModelPath, activeDelegate, voice.kokoroVoiceId, targetRate)
-            tts = reloaded
-            currentModelPath = activeModelPath
-            currentDelegate = activeDelegate
-            currentSpeakingRate = targetRate
-            voiceLocaleMap = runCatching { reloaded.listVoices() }
-                .getOrDefault(emptyList())
-                .associate { it.voiceId to it.locale }
-            reloaded
-        } else {
-            existing
-        }
-    }
+    ): TextToSpeech? = tts
 
     override fun cancelActiveSynthesis() {
         runCatching { tts?.cancel() }

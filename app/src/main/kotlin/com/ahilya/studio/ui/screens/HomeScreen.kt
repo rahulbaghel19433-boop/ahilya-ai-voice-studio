@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ahilya.studio.aiengine.KokoroModelCatalog
+import com.ahilya.studio.aiengine.PocketHindiCloningCatalog
 import com.ahilya.studio.core.model.KokoroModelVariant
 import com.ahilya.studio.core.util.DurationEstimator
 import com.ahilya.studio.database.entity.InstalledModelEntity
@@ -54,6 +55,7 @@ import com.ahilya.studio.viewmodel.StudioUiState
 @Composable
 fun HomeScreen(
     uiState: StudioUiState,
+    downloadState: ModelDownloadState,
     installedModels: List<InstalledModelEntity>,
     activeModel: InstalledModelEntity?,
     recentProjects: List<VoiceProjectEntity>,
@@ -171,15 +173,80 @@ fun HomeScreen(
             }
         }
 
-        // Available Kokoro-82M Models
+        // Available Offline AI Models
         item {
             Text("Available Offline AI Models", style = MaterialTheme.typography.titleLarge)
+        }
+
+        item(key = PocketHindiCloningCatalog.BUNDLE_ID) {
+            val pocketVariant = PocketHindiCloningCatalog.asModelVariant
+            val dl = downloadState
+            StudioCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pocketVariant.displayName, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(pocketVariant.description, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill("FREE CLONE", AhilyaColors.EmeraldReady)
+                }
+                Spacer(Modifier.height(10.dp))
+                if (dl is ModelDownloadState.Downloading && dl.variantId == pocketVariant.id) {
+                    LinearProgressIndicator(
+                        progress = { dl.progress },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(8.dp)),
+                        color = AhilyaColors.CyanHighlight,
+                        trackColor = AhilyaColors.NavySurface,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${StudioStorageManager.formatBytes(dl.bytesDownloaded)} / ${StudioStorageManager.formatBytes(dl.totalBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedButton(onClick = onCancelDownload) { Text("Cancel") }
+                    }
+                } else if (dl is ModelDownloadState.Verifying && dl.variantId == pocketVariant.id) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("Verifying Pocket TTS Hindi ONNX files...", style = MaterialTheme.typography.bodySmall)
+                } else if (uiState.pocketCloningReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        StatusPill("Cloning Ready • 100% Offline", AhilyaColors.EmeraldReady)
+                        IconButton(onClick = { onDeleteModel(pocketVariant.id) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete cloning bundle", tint = AhilyaColors.RoseDanger)
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onDownloadModel(pocketVariant) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AhilyaColors.EmeraldReady),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Download Free Voice Cloning (106 MB)")
+                    }
+                }
+            }
         }
 
         items(KokoroModelCatalog.allVariants, key = { it.id }) { variant ->
             val installed = installedModels.firstOrNull { it.variantId == variant.id }
             val isActive = installed?.isActive == true
-            val dl = uiState.downloadState
+            val dl = downloadState
 
             StudioCard {
                 Row(

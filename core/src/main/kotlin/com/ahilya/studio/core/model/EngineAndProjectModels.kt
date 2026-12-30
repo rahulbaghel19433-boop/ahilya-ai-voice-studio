@@ -17,6 +17,8 @@ data class VoiceProfile(
     val defaultSpeedOffset: Float = 1.0f,
     val defaultWarmthDb: Float = 0.0f,
     val isDerivedDspPreset: Boolean = false,
+    val isClonedVoice: Boolean = false,
+    val referenceAudioPath: String? = null,
 )
 
 @Serializable
@@ -35,8 +37,18 @@ data class KokoroModelVariant(
 enum class EngineBackendMode {
     KOKORO_GPU,
     KOKORO_CPU,
+    POCKET_HINDI_CLONING,
     SYSTEM_TTS_FALLBACK,
+    CLOUD_ELEVENLABS_BYOK,
 }
+
+@Serializable
+data class CloudVoiceOption(
+    val voiceId: String,
+    val name: String,
+    val category: String,
+    val description: String = "",
+)
 
 @Serializable
 enum class GenerationJobStatus {

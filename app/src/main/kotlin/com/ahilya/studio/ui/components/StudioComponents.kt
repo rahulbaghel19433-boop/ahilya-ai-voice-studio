@@ -154,10 +154,7 @@ fun AudioWaveformView(
     onSeekFraction: ((Float) -> Unit)? = null,
 ) {
     val safePeaks = if (peaks.isEmpty()) List(48) { 0.12f } else peaks
-    val animatedProgress by animateFloatAsState(
-        targetValue = progressFraction.coerceIn(0f, 1f),
-        label = "waveform_progress",
-    )
+    val clampedProgress = progressFraction.coerceIn(0f, 1f)
 
     val interactiveMod = if (onSeekFraction != null) {
         modifier.pointerInput(safePeaks.size) {
@@ -199,7 +196,7 @@ fun AudioWaveformView(
             val barHeight = amp * size.height
             val top = (size.height - barHeight) / 2f
             val x = i * barSlot + (barSlot - barWidth) / 2f
-            val barColor = if (frac <= animatedProgress) {
+            val barColor = if (frac <= clampedProgress) {
                 AhilyaColors.CyanHighlight
             } else {
                 AhilyaColors.PurplePrimary.copy(alpha = 0.45f)

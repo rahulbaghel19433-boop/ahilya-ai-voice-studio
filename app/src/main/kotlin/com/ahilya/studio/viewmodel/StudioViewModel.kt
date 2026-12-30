@@ -13,6 +13,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ahilya.studio.StudioContainer
 import com.ahilya.studio.aiengine.DeviceHardwareCapability
+import com.ahilya.studio.aiengine.PocketHindiCloningCatalog
+import com.ahilya.studio.audioeditor.AdaptiveMicRecorder
 import com.ahilya.studio.audioeditor.EditedAudioSnapshot
 import com.ahilya.studio.audioeditor.LivePcmStreamPlayer
 import com.ahilya.studio.audioeditor.PlaybackState
@@ -22,6 +24,7 @@ import com.ahilya.studio.audioprocessing.WavCodec
 import com.ahilya.studio.core.model.AppResult
 import com.ahilya.studio.core.model.AudioOutputFormat
 import com.ahilya.studio.core.model.AudioQualityReport
+import com.ahilya.studio.core.model.CloudVoiceOption
 import com.ahilya.studio.core.model.EmotionCategory
 import com.ahilya.studio.core.model.EngineBackendMode
 import com.ahilya.studio.core.model.KokoroModelVariant
@@ -29,6 +32,7 @@ import com.ahilya.studio.core.model.PronunciationRule
 import com.ahilya.studio.core.model.StudioLanguage
 import com.ahilya.studio.core.model.StudioMasteringPreset
 import com.ahilya.studio.core.model.VoiceControlSettings
+import com.ahilya.studio.core.model.VoiceGender
 import com.ahilya.studio.core.model.VoiceProfile
 import com.ahilya.studio.core.model.WordAlignmentMark
 import com.ahilya.studio.core.util.DurationEstimator
@@ -69,7 +73,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import kotlin.math.sqrt
+
+data class RecordingTelemetry(
+    val isRecording: Boolean = false,
+    val elapsedMs: Long = 0L,
+    val liveLevel: Float = 0f,
+)
 
 data class StudioUiState(
     val currentProjectId: Long? = null,
@@ -101,8 +110,6 @@ data class StudioUiState(
 
     // Real Voice Mic Recorder state
     val isRecordingRealVoice: Boolean = false,
-    val recordingElapsedMs: Long = 0L,
-    val recordingLiveLevel: Float = 0f,
     val recordedRealVoicePath: String? = null,
     val recordedRealVoiceRawPath: String? = null,
     val recordedRealVoicePeaks: List<Float> = emptyList(),
@@ -115,10 +122,10 @@ data class StudioUiState(
     val previewingVoiceId: String? = null,
 
     // Model & hardware status
-    val downloadState: ModelDownloadState = ModelDownloadState.Idle,
     val engineStatus: RuntimeEngineStatus? = null,
     val hardwareCapability: DeviceHardwareCapability? = null,
     val storageSummary: StorageSummary? = null,
+    val pocketCloningReady: Boolean = false,
 
     // Audio Editor state
     val editorWavPath: String? = null,
@@ -144,6 +151,21 @@ class StudioViewModel(
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    private val _recordingTelemetry = MutableStateFlow(RecordingTelemetry())
+    val recordingTelemetry: StateFlow<RecordingTelemetry> = _recordingTelemetry.asStateFlow()
+
+    private val _downloadState = MutableStateFlow<ModelDownloadState>(ModelDownloadState.Idle)
+    val downloadState: StateFlow<ModelDownloadState> = _downloadState.asStateFlow()
+
+    private val _cloudVoices = MutableStateFlow<List<CloudVoiceOption>>(emptyList())
+    val cloudVoices: StateFlow<List<CloudVoiceOption>> = _cloudVoices.asStateFlow()
+
+    private val _isLoadingCloudVoices = MutableStateFlow(false)
+    val isLoadingCloudVoices: StateFlow<Boolean> = _isLoadingCloudVoices.asStateFlow()
+
+    private val _isCloningCloudVoice = MutableStateFlow(false)
+    val isCloningCloudVoice: StateFlow<Boolean> = _isCloningCloudVoice.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -186,6 +208,8 @@ class StudioViewModel(
     private val editorUndoStack = ArrayDeque<EditedAudioSnapshot>()
 
     private var autoSaveJob: Job? = null
+    private var reanalyzeJob: Job? = null
+    private var controlsSaveJob: Job? = null
     private var downloadJob: Job? = null
     private var foregroundGenJob: Job? = null
     private var liveStreamJob: Job? = null
@@ -203,7 +227,10 @@ class StudioViewModel(
                     voiceControls = prefs.voiceControls,
                 )
             }
-            reanalyzeScript()
+            reanalyzeScript(immediate = true)
+            if (prefs.useElevenLabsCloud && prefs.elevenLabsApiKey.isNotBlank()) {
+                refreshElevenLabsVoices()
+            }
         }
         viewModelScope.launch {
             combine(
@@ -230,8 +257,13 @@ class StudioViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val hw = container.aiModelRepository.probeDeviceHardware()
             val storage = container.storageManager.inspectStorage()
+            val pocketReady = container.aiModelRepository.isPocketCloningReady()
             _uiState.update {
-                it.copy(hardwareCapability = hw, storageSummary = storage)
+                it.copy(
+                    hardwareCapability = hw,
+                    storageSummary = storage,
+                    pocketCloningReady = pocketReady,
+                )
             }
         }
     }
@@ -251,8 +283,13 @@ class StudioViewModel(
             return
         }
         downloadJob = viewModelScope.launch {
-            container.aiModelRepository.downloadAndRegisterModel(variant).collect { state ->
-                _uiState.update { it.copy(downloadState = state) }
+            val flow = if (variant.id == PocketHindiCloningCatalog.BUNDLE_ID) {
+                container.aiModelRepository.downloadAndRegisterPocketCloning()
+            } else {
+                container.aiModelRepository.downloadAndRegisterModel(variant)
+            }
+            flow.collect { state ->
+                _downloadState.value = state
                 if (state is ModelDownloadState.Completed) {
                     refreshDiagnostics()
                     _toastEvents.tryEmit("Downloaded & verified ${variant.displayName}")
@@ -263,10 +300,14 @@ class StudioViewModel(
         }
     }
 
+    fun downloadPocketCloningModel() {
+        downloadModel(PocketHindiCloningCatalog.asModelVariant)
+    }
+
     fun cancelDownload() {
         downloadJob?.cancel()
         downloadJob = null
-        _uiState.update { it.copy(downloadState = ModelDownloadState.Idle) }
+        _downloadState.value = ModelDownloadState.Idle
     }
 
     fun activateModel(variantId: String) {
@@ -280,9 +321,14 @@ class StudioViewModel(
     }
 
     fun deleteModel(variantId: String) {
-        viewModelScope.launch {
-            container.kokoroTtsEngine.release()
-            container.aiModelRepository.deleteModel(variantId)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (variantId == PocketHindiCloningCatalog.BUNDLE_ID) {
+                container.pocketCloningEngine.release()
+                container.aiModelRepository.deletePocketCloning()
+            } else {
+                container.kokoroTtsEngine.release()
+                container.aiModelRepository.deleteModel(variantId)
+            }
             refreshDiagnostics()
             _toastEvents.tryEmit("Removed model from device storage")
         }
@@ -404,12 +450,20 @@ class StudioViewModel(
     fun updateVoiceControls(controls: VoiceControlSettings) {
         val safe = controls.clamped()
         _uiState.update { it.copy(voiceControls = safe) }
-        viewModelScope.launch { container.preferencesRepository.updateVoiceControls(safe) }
+        controlsSaveJob?.cancel()
+        controlsSaveJob = viewModelScope.launch {
+            delay(350L)
+            container.preferencesRepository.updateVoiceControls(safe)
+        }
         reanalyzeScript()
     }
 
-    fun reanalyzeScript() {
-        viewModelScope.launch(Dispatchers.Default) {
+    fun reanalyzeScript(immediate: Boolean = false) {
+        reanalyzeJob?.cancel()
+        reanalyzeJob = viewModelScope.launch(Dispatchers.Default) {
+            if (!immediate) {
+                delay(280L)
+            }
             val state = _uiState.value
             val prefs = preferences.value
             val userRules = pronunciationRules.value.map {
@@ -731,8 +785,9 @@ class StudioViewModel(
             _uiState.update { it.copy(scriptAnalysis = analysis) }
 
             val projectId = saveCurrentProjectInternal(silent = true)
+            val useCloud = prefs.useElevenLabsCloud && prefs.elevenLabsApiKey.isNotBlank()
 
-            if (forceBackgroundWorker || analysis.segments.size > 5) {
+            if (!useCloud && (forceBackgroundWorker || analysis.segments.size > 5)) {
                 val activeModel = container.aiModelRepository.getActiveReadyModel()
                 if (activeModel == null && !prefs.allowSystemTtsFallback) {
                     _toastEvents.tryEmit("Download Kokoro-82M model on Home screen or enable System Fallback in Settings.")
@@ -749,18 +804,43 @@ class StudioViewModel(
                 return@launch
             }
 
+            if (useCloud && prefs.selectedElevenLabsVoiceId.isBlank()) {
+                _toastEvents.tryEmit("Please select an ElevenLabs voice (or clone your recorded voice) in Settings / Voice Studio.")
+                return@launch
+            }
+
+            val usePocketClone = !useCloud && state.selectedVoice.isClonedVoice
+            val pocketBundleDir = if (usePocketClone) container.aiModelRepository.getPocketCloningDir() else null
+            val cloneRefFile = if (usePocketClone) state.selectedVoice.referenceAudioPath?.let(::File) else null
+
+            if (usePocketClone && pocketBundleDir == null) {
+                _toastEvents.tryEmit("पहले Free Voice Cloning मॉडल (106 MB) डाउनलोड करें — Home या Create Voice स्क्रीन से 1-टैप में डाउनलोड होगा।")
+                return@launch
+            }
+            if (usePocketClone && (cloneRefFile == null || !cloneRefFile.exists())) {
+                _toastEvents.tryEmit("Cloned reference WAV file not found. Please re-record or pick another voice.")
+                return@launch
+            }
+
             _uiState.update {
                 it.copy(
                     isGenerating = true,
                     generationProgress = 0.05f,
-                    generationStatusLabel = "Loading offline voice engine...",
+                    generationStatusLabel = when {
+                        useCloud -> "Generating via your ElevenLabs BYOK key..."
+                        usePocketClone -> "Loading Pocket TTS Hindi Zero-Shot Cloning (100% Free Offline)..."
+                        else -> "Loading offline voice engine..."
+                    },
                     lastExportedResult = null,
                     wordTimestamps = emptyList(),
                 )
             }
 
-            val engine = resolveInitializedEngine(state.selectedVoice.kokoroVoiceId)
-            if (engine == null) {
+            val engine: OfflineTtsEngine? = if (!useCloud && !usePocketClone) {
+                resolveInitializedEngine(state.selectedVoice.kokoroVoiceId)
+            } else null
+
+            if (!useCloud && !usePocketClone && engine == null) {
                 _uiState.update { it.copy(isGenerating = false, generationStatusLabel = "Model not ready") }
                 return@launch
             }
@@ -782,10 +862,29 @@ class StudioViewModel(
                             _uiState.update {
                                 it.copy(
                                     generationProgress = (idx.toFloat() / total.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 0.95f),
-                                    generationStatusLabel = "Synthesizing $spkBadge${idx + 1}/$total (${seg.emotion.displayName})...",
+                                    generationStatusLabel = if (usePocketClone) {
+                                        "Cloning your Hindi voice $spkBadge${idx + 1}/$total..."
+                                    } else {
+                                        "Synthesizing $spkBadge${idx + 1}/$total (${seg.emotion.displayName})..."
+                                    },
                                 )
                             }
-                            val res = engine.synthesizeSegment(seg, segVoice, state.voiceControls)
+                            val res = when {
+                                useCloud -> container.elevenLabsClient.synthesizeSegment(
+                                    apiKey = prefs.elevenLabsApiKey,
+                                    voiceId = prefs.selectedElevenLabsVoiceId,
+                                    modelId = prefs.elevenLabsModelId,
+                                    segment = seg,
+                                    controls = state.voiceControls,
+                                )
+                                usePocketClone -> container.pocketCloningEngine.synthesizeSegment(
+                                    bundleDir = pocketBundleDir!!,
+                                    referenceWavFile = cloneRefFile!!,
+                                    segment = seg,
+                                    controls = state.voiceControls,
+                                )
+                                else -> engine!!.synthesizeSegment(seg, segVoice, state.voiceControls)
+                            }
                             if (res.isFailure) {
                                 throw res.exceptionOrNull() ?: IllegalStateException("Synthesis failed at segment $idx")
                             }
@@ -838,6 +937,7 @@ class StudioViewModel(
     fun cancelForegroundGeneration() {
         foregroundGenJob?.cancel()
         container.kokoroTtsEngine.cancelActiveSynthesis()
+        container.pocketCloningEngine.cancel()
         container.systemTtsFallback.cancelActiveSynthesis()
         _uiState.update { it.copy(isGenerating = false, generationStatusLabel = "Cancelled") }
     }
@@ -1083,11 +1183,10 @@ class StudioViewModel(
         if (realVoiceRecordingJob?.isActive == true) return
         container.audioPlayer.stop()
         val rawFile = File(container.storageManager.realVoicesDir, "real_raw_${System.currentTimeMillis()}.wav")
+        _recordingTelemetry.value = RecordingTelemetry(isRecording = true, elapsedMs = 0L, liveLevel = 0f)
         _uiState.update {
             it.copy(
                 isRecordingRealVoice = true,
-                recordingElapsedMs = 0L,
-                recordingLiveLevel = 0f,
                 recordedRealVoicePath = null,
                 recordedRealVoiceRawPath = null,
                 recordedRealVoicePeaks = emptyList(),
@@ -1099,75 +1198,23 @@ class StudioViewModel(
         }
 
         realVoiceRecordingJob = viewModelScope.launch(Dispatchers.IO) {
-            val sampleRate = WavCodec.STUDIO_SAMPLE_RATE
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(4096)
+            val res = AdaptiveMicRecorder.recordToStudioWav(
+                targetWavFile = rawFile,
+                isStillRecording = { isActive && _uiState.value.isRecordingRealVoice },
+                onTelemetry = { elapsedMs, level ->
+                    _recordingTelemetry.value = RecordingTelemetry(
+                        isRecording = true,
+                        elapsedMs = elapsedMs,
+                        liveLevel = level,
+                    )
+                },
+            )
 
-            var recorder = runCatching {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf,
-                )
-            }.getOrNull()
+            _recordingTelemetry.value = RecordingTelemetry(isRecording = false, elapsedMs = 0L, liveLevel = 0f)
 
-            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { recorder?.release() }
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf,
-                )
-            }
-
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                recorder.release()
+            res.onFailure { err ->
                 _uiState.update { it.copy(isRecordingRealVoice = false) }
-                _toastEvents.tryEmit("Microphone initialization failed.")
-                return@launch
-            }
-
-            val startMs = System.currentTimeMillis()
-            try {
-                recorder.startRecording()
-                val buf = ShortArray(minBuf / 2)
-                StreamingWavWriter(rawFile, sampleRate).use { writer ->
-                    while (isActive && _uiState.value.isRecordingRealVoice) {
-                        val read = recorder.read(buf, 0, buf.size)
-                        if (read > 0) {
-                            var sumSq = 0.0
-                            val floats = FloatArray(read) { i ->
-                                val v = buf[i] / 32768f
-                                sumSq += (v * v).toDouble()
-                                v
-                            }
-                            writer.writeFloatSamples(floats)
-                            val rms = sqrt(sumSq / read).toFloat()
-                            val level = (rms * 5.0f).coerceIn(0f, 1f)
-                            _uiState.update {
-                                it.copy(
-                                    recordingElapsedMs = System.currentTimeMillis() - startMs,
-                                    recordingLiveLevel = level,
-                                )
-                            }
-                        }
-                    }
-                }
-            } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
-            }
-
-            if (!rawFile.exists() || rawFile.length() <= 44L) {
-                _uiState.update { it.copy(isRecordingRealVoice = false, recordingLiveLevel = 0f) }
-                _toastEvents.tryEmit("Recording was empty.")
+                _toastEvents.tryEmit(err.message ?: "Recording failed.")
                 return@launch
             }
 
@@ -1179,7 +1226,6 @@ class StudioViewModel(
             _uiState.update {
                 it.copy(
                     isRecordingRealVoice = false,
-                    recordingLiveLevel = 0f,
                     recordedRealVoiceRawPath = rawFile.absolutePath,
                     recordedRealVoicePath = rawFile.absolutePath,
                     recordedRealVoicePeaks = peaks,
@@ -1193,7 +1239,8 @@ class StudioViewModel(
     }
 
     fun stopRecordingRealVoice() {
-        _uiState.update { it.copy(isRecordingRealVoice = false, recordingLiveLevel = 0f) }
+        _uiState.update { it.copy(isRecordingRealVoice = false) }
+        _recordingTelemetry.update { it.copy(isRecording = false, liveLevel = 0f) }
     }
 
     fun toggleEnhanceRecordedVoice(enable: Boolean) {
@@ -1246,9 +1293,16 @@ class StudioViewModel(
 
     fun saveRecordedRealVoice(customTitle: String) {
         val state = _uiState.value
-        val activePath = state.recordedRealVoicePath ?: return
+        val activePath = state.recordedRealVoicePath
+        if (activePath.isNullOrBlank()) {
+            _toastEvents.tryEmit("पहले माइक से अपनी आवाज़ रिकॉर्ड करें।")
+            return
+        }
         val file = File(activePath)
-        if (!file.exists()) return
+        if (!file.exists() || file.length() <= 44L) {
+            _toastEvents.tryEmit("रिकॉर्डिंग फाइल खाली है या नहीं मिली। कृपया दोबारा रिकॉर्ड करें।")
+            return
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             val report = VoiceCloneSampleAnalyzer.analyzeWavFile(file)
@@ -1278,8 +1332,9 @@ class StudioViewModel(
                     createdAtEpochMs = System.currentTimeMillis(),
                 )
             )
+            _uiState.update { it.copy(recordedRealVoicePath = permanentFile.absolutePath) }
             refreshDiagnostics()
-            _toastEvents.tryEmit("रियल आवाज़ \"$cleanTitle\" सेव हो गई!")
+            _toastEvents.tryEmit("✅ रियल आवाज़ \"$cleanTitle\" सेव हो गई!")
         }
     }
 
@@ -1310,8 +1365,47 @@ class StudioViewModel(
             container.preferencesRepository.setDefaultVoiceId(matchedVoice.id)
             container.preferencesRepository.updateVoiceControls(updatedControls)
         }
-        reanalyzeScript()
-        _toastEvents.tryEmit("Matched AI base voice (${matchedVoice.displayName.substringBefore(" (")}) at ${String.format("%+.1f st", suggestion.pitchOffsetSemitones)}")
+        reanalyzeScript(immediate = true)
+        _toastEvents.tryEmit("Matched offline Kokoro register (${matchedVoice.displayName.substringBefore(" (")}) at ${String.format("%+.1f st", suggestion.pitchOffsetSemitones)}")
+    }
+
+    fun selectClonedVoiceForTts(voiceName: String, referenceWavPath: String) {
+        val file = File(referenceWavPath)
+        if (!file.exists() || file.length() <= 44L) {
+            _toastEvents.tryEmit("आवाज़ की रिकॉर्डिंग फाइल नहीं मिली। कृपया दोबारा रिकॉर्ड करें।")
+            return
+        }
+        val cleanName = voiceName.trim().ifBlank { "My Cloned Voice" }
+        val clonedProfile = VoiceProfile(
+            id = "clone_${referenceWavPath.hashCode().toUInt()}",
+            kokoroVoiceId = "clone:$referenceWavPath",
+            displayName = "$cleanName (Free Cloned Voice)",
+            studioCategory = "Zero-Shot Offline Clone",
+            gender = VoiceGender.FEMALE,
+            language = StudioLanguage.HINDI,
+            bcp47Locale = "hi",
+            styleDescription = "Zero-shot offline voice clone from $cleanName • Hindi (100% Free)",
+            samplePreviewPhrase = "नमस्ते, यह मेरी अपनी क्लोन्ड आवाज़ है।",
+            isClonedVoice = true,
+            referenceAudioPath = referenceWavPath,
+        )
+        _uiState.update {
+            it.copy(
+                selectedVoice = clonedProfile,
+                selectedLanguage = StudioLanguage.HINDI,
+                createScreenMode = 0,
+            )
+        }
+        reanalyzeScript(immediate = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val pocketDir = container.aiModelRepository.getPocketCloningDir()
+            if (pocketDir != null) {
+                container.pocketCloningEngine.prepareAndCacheSpeakerEmbedding(pocketDir, file)
+                _toastEvents.tryEmit("🧬 क्लोन्ड आवाज़ \"$cleanName\" तैयार है! अब स्क्रिप्ट लिखें और Generate करें।")
+            } else {
+                _toastEvents.tryEmit("🧬 \"$cleanName\" सेलेक्ट हो गई — अब 106 MB Free Cloning मॉडल डाउनलोड करें।")
+            }
+        }
     }
 
     // --- VOICE CLONING MODULE ---
@@ -1333,43 +1427,23 @@ class StudioViewModel(
         }
 
         recordingJob = viewModelScope.launch(Dispatchers.IO) {
-            val sampleRate = WavCodec.STUDIO_SAMPLE_RATE
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(4096)
-
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf,
+            val res = AdaptiveMicRecorder.recordToStudioWav(
+                targetWavFile = outFile,
+                isStillRecording = { isActive && _uiState.value.isRecordingCloneSample },
+                onTelemetry = { elapsedMs, level ->
+                    _recordingTelemetry.value = RecordingTelemetry(
+                        isRecording = true,
+                        elapsedMs = elapsedMs,
+                        liveLevel = level,
+                    )
+                },
             )
+            _recordingTelemetry.value = RecordingTelemetry(isRecording = false, elapsedMs = 0L, liveLevel = 0f)
 
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                recorder.release()
+            res.onFailure { err ->
                 _uiState.update { it.copy(isRecordingCloneSample = false) }
-                _toastEvents.tryEmit("Microphone initialization failed.")
+                _toastEvents.tryEmit(err.message ?: "Mic recording failed.")
                 return@launch
-            }
-
-            try {
-                recorder.startRecording()
-                val buf = ShortArray(minBuf / 2)
-                StreamingWavWriter(outFile, sampleRate).use { writer ->
-                    while (isActive && _uiState.value.isRecordingCloneSample) {
-                        val read = recorder.read(buf, 0, buf.size)
-                        if (read > 0) {
-                            val floats = FloatArray(read) { i -> buf[i] / 32768f }
-                            writer.writeFloatSamples(floats)
-                        }
-                    }
-                }
-            } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
             }
 
             val report = VoiceCloneSampleAnalyzer.analyzeWavFile(outFile)
@@ -1387,6 +1461,7 @@ class StudioViewModel(
 
     fun stopRecordingCloneSample() {
         _uiState.update { it.copy(isRecordingCloneSample = false) }
+        _recordingTelemetry.update { it.copy(isRecording = false, liveLevel = 0f) }
     }
 
     fun importCloneWavUri(uri: Uri) {
@@ -1429,7 +1504,7 @@ class StudioViewModel(
                     snrDb = report.estimatedSnrDb,
                     qualityPassed = report.passedMinimumQuality,
                     consentConfirmedAtEpochMs = System.currentTimeMillis(),
-                    engineCapabilityStatus = VoiceCloneSampleAnalyzer.ENGINE_CLONING_STATUS,
+                    engineCapabilityStatus = "Pocket TTS Hindi (100% Free Offline Zero-Shot Cloning)",
                     createdAtEpochMs = System.currentTimeMillis(),
                 )
             )
@@ -1441,6 +1516,88 @@ class StudioViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             container.storageManager.deleteFileQuietly(profile.sampleFilePath)
             container.database.voiceCloneProfileDao().deleteById(profile.id)
+        }
+    }
+
+    // --- OPTIONAL CLOUD ENGINE (ELEVENLABS BYOK) ---
+    fun setUseElevenLabsCloud(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setUseElevenLabsCloud(enabled)
+            if (enabled && preferences.value.elevenLabsApiKey.isNotBlank()) {
+                refreshElevenLabsVoices()
+            }
+        }
+    }
+
+    fun saveElevenLabsApiKey(apiKey: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.setElevenLabsApiKey(apiKey)
+            if (apiKey.isNotBlank()) {
+                refreshElevenLabsVoices()
+            } else {
+                _cloudVoices.value = emptyList()
+            }
+        }
+    }
+
+    fun setElevenLabsModelId(modelId: String) {
+        viewModelScope.launch { container.preferencesRepository.setElevenLabsModelId(modelId) }
+    }
+
+    fun selectElevenLabsVoice(voiceId: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.setSelectedElevenLabsVoiceId(voiceId)
+            val name = _cloudVoices.value.firstOrNull { it.voiceId == voiceId }?.name ?: voiceId
+            _toastEvents.tryEmit("Selected ElevenLabs voice: $name")
+        }
+    }
+
+    fun refreshElevenLabsVoices() {
+        val key = preferences.value.elevenLabsApiKey.trim()
+        if (key.isEmpty()) {
+            _toastEvents.tryEmit("Enter your ElevenLabs API key in Settings first.")
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingCloudVoices.value = true
+            val res = container.elevenLabsClient.fetchVoices(key)
+            _isLoadingCloudVoices.value = false
+            res.onSuccess { list ->
+                _cloudVoices.value = list
+                if (preferences.value.selectedElevenLabsVoiceId.isBlank() && list.isNotEmpty()) {
+                    container.preferencesRepository.setSelectedElevenLabsVoiceId(list.first().voiceId)
+                }
+                _toastEvents.tryEmit("Loaded ${list.size} ElevenLabs voices")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.message ?: "Failed to load ElevenLabs voices")
+            }
+        }
+    }
+
+    fun cloneRecordedVoiceInElevenLabs(wavPath: String, voiceName: String) {
+        val key = preferences.value.elevenLabsApiKey.trim()
+        if (key.isEmpty()) {
+            _toastEvents.tryEmit("Settings में अपनी ElevenLabs API Key डालें — Offline Kokoro-82M ज़ीरो-शॉट क्लोनिंग सपोर्ट नहीं करता।")
+            return
+        }
+        val file = File(wavPath)
+        if (!file.exists()) {
+            _toastEvents.tryEmit("Recorded WAV file not found.")
+            return
+        }
+        viewModelScope.launch {
+            _isCloningCloudVoice.value = true
+            val res = container.elevenLabsClient.cloneVoiceFromWav(key, voiceName, file)
+            _isCloningCloudVoice.value = false
+            res.onSuccess { created ->
+                container.preferencesRepository.setUseElevenLabsCloud(true)
+                container.preferencesRepository.setSelectedElevenLabsVoiceId(created.voiceId)
+                refreshElevenLabsVoices()
+                _uiState.update { it.copy(createScreenMode = 0) }
+                _toastEvents.tryEmit("✅ आपकी क्लोन वॉइस \"${created.name}\" तैयार हो गई! अब स्क्रिप्ट लिखकर जनरेट करें।")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.message ?: "Voice clone failed")
+            }
         }
     }
 
@@ -1473,6 +1630,7 @@ class StudioViewModel(
         stopRecordingRealVoice()
         container.audioPlayer.stop()
         container.kokoroTtsEngine.release()
+        container.pocketCloningEngine.release()
         container.systemTtsFallback.release()
     }
 

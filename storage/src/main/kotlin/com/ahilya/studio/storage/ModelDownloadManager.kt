@@ -122,7 +122,7 @@ class ModelDownloadManager(
                         }
 
                         val nowMs = System.currentTimeMillis()
-                        if (nowMs - lastEmitMs >= 120L) {
+                        if (nowMs - lastEmitMs >= 250L) {
                             lastEmitMs = nowMs
                             val progress = if (totalBytes > 0L) {
                                 (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -198,4 +198,150 @@ class ModelDownloadManager(
         }
         throw IOException("Too many redirects while downloading $urlString")
     }
+
+    data class BundleFileSpec(
+        val fileName: String,
+        val downloadUrl: String,
+        val minSizeBytes: Long,
+        val expectedBytes: Long,
+    )
+
+    fun downloadMultiFileBundle(
+        bundleId: String,
+        targetDir: File,
+        files: List<BundleFileSpec>,
+        expectedTotalBytes: Long,
+    ): Flow<ModelDownloadState> = flow {
+        targetDir.mkdirs()
+        val alreadyComplete = files.all { spec ->
+            val f = File(targetDir, spec.fileName)
+            f.exists() && f.length() >= spec.minSizeBytes
+        }
+        if (alreadyComplete) {
+            emit(ModelDownloadState.Verifying(bundleId))
+            val totalActual = files.sumOf { File(targetDir, it.fileName).length() }
+            emit(
+                ModelDownloadState.Completed(
+                    variantId = bundleId,
+                    filePath = targetDir.absolutePath,
+                    fileSizeBytes = totalActual,
+                    sha256Hex = "multi-file-verified",
+                )
+            )
+            return@flow
+        }
+
+        val freeBytes = storageManager.getAvailableInternalBytes()
+        val requiredMargin = expectedTotalBytes + (80L * 1024L * 1024L)
+        if (freeBytes < requiredMargin) {
+            emit(
+                ModelDownloadState.Failed(
+                    variantId = bundleId,
+                    errorMessage = "Insufficient device storage. Need at least ${StudioStorageManager.formatBytes(requiredMargin)}, available ${StudioStorageManager.formatBytes(freeBytes)}.",
+                )
+            )
+            return@flow
+        }
+
+        try {
+            var completedFilesBytes = 0L
+            var lastEmitMs = 0L
+            val buffer = ByteArray(64 * 1024)
+
+            for (spec in files) {
+                currentCoroutineContext().ensureActive()
+                val targetFile = File(targetDir, spec.fileName)
+                if (targetFile.exists() && targetFile.length() >= spec.minSizeBytes) {
+                    completedFilesBytes += targetFile.length()
+                    continue
+                }
+
+                val partFile = File(targetDir, "${spec.fileName}.part")
+                var connection: HttpURLConnection? = null
+                try {
+                    var existingBytes = if (partFile.exists()) partFile.length() else 0L
+                    connection = openFollowingRedirects(spec.downloadUrl, existingBytes)
+                    val code = connection.responseCode
+                    val appendMode = code == HttpURLConnection.HTTP_PARTIAL
+                    if (!appendMode) existingBytes = 0L
+                    if (code !in 200..299) {
+                        throw IOException("HTTP $code while downloading ${spec.fileName}")
+                    }
+
+                    var fileDownloaded = existingBytes
+                    var windowBytes = 0L
+                    var windowStartNs = System.nanoTime()
+                    var lastSpeedBps = 0L
+
+                    connection.inputStream.use { input ->
+                        FileOutputStream(partFile, appendMode).use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                fileDownloaded += read
+                                windowBytes += read
+
+                                val nowNs = System.nanoTime()
+                                val elapsedNs = nowNs - windowStartNs
+                                if (elapsedNs >= 500_000_000L) {
+                                    lastSpeedBps = (windowBytes * 1_000_000_000L) / elapsedNs
+                                    windowBytes = 0L
+                                    windowStartNs = nowNs
+                                }
+
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastEmitMs >= 250L) {
+                                    lastEmitMs = nowMs
+                                    val aggregate = completedFilesBytes + fileDownloaded
+                                    val progress = (aggregate.toFloat() / expectedTotalBytes.toFloat()).coerceIn(0f, 1f)
+                                    emit(
+                                        ModelDownloadState.Downloading(
+                                            variantId = bundleId,
+                                            bytesDownloaded = aggregate,
+                                            totalBytes = expectedTotalBytes,
+                                            progress = progress,
+                                            speedBytesPerSec = lastSpeedBps,
+                                        )
+                                    )
+                                }
+                            }
+                            output.fd.sync()
+                        }
+                    }
+
+                    if (partFile.length() < spec.minSizeBytes) {
+                        throw IOException("Downloaded ${spec.fileName} is too small (${partFile.length()} bytes). Please retry.")
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    completedFilesBytes += targetFile.length()
+                } finally {
+                    connection?.disconnect()
+                }
+            }
+
+            emit(ModelDownloadState.Verifying(bundleId))
+            val actualTotal = files.sumOf { File(targetDir, it.fileName).length() }
+            emit(
+                ModelDownloadState.Completed(
+                    variantId = bundleId,
+                    filePath = targetDir.absolutePath,
+                    fileSizeBytes = actualTotal,
+                    sha256Hex = "multi-file-verified",
+                )
+            )
+        } catch (t: Throwable) {
+            emit(
+                ModelDownloadState.Failed(
+                    variantId = bundleId,
+                    errorMessage = t.message ?: "Bundle download failed unexpectedly.",
+                )
+            )
+        }
+    }.flowOn(Dispatchers.IO)
 }

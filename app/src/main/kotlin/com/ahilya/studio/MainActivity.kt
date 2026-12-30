@@ -97,7 +97,9 @@ class MainActivity : ComponentActivity() {
                 val pronunciationRules by viewModel.pronunciationRules.collectAsStateWithLifecycle()
                 val cloneProfiles by viewModel.voiceCloneProfiles.collectAsStateWithLifecycle()
                 val realVoiceRecordings by viewModel.realVoiceRecordings.collectAsStateWithLifecycle()
-                val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+                val cloudVoices by viewModel.cloudVoices.collectAsStateWithLifecycle()
+                val isLoadingCloudVoices by viewModel.isLoadingCloudVoices.collectAsStateWithLifecycle()
+                val isCloningCloudVoice by viewModel.isCloningCloudVoice.collectAsStateWithLifecycle()
 
                 LaunchedEffect(Unit) {
                     viewModel.toastEvents.collect { msg ->
@@ -155,8 +157,10 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.padding(padding),
                     ) {
                         composable(StudioRoute.Home.route) {
+                            val dlState by viewModel.downloadState.collectAsStateWithLifecycle()
                             HomeScreen(
                                 uiState = uiState,
+                                downloadState = dlState,
                                 installedModels = installedModels,
                                 activeModel = activeModel,
                                 recentProjects = projects,
@@ -187,9 +191,15 @@ class MainActivity : ComponentActivity() {
                         composable(StudioRoute.CreateVoice.route) {
                             CreateVoiceScreen(
                                 uiState = uiState,
-                                playbackState = playbackState,
+                                preferences = prefs,
+                                playbackStateFlow = viewModel.playbackState,
+                                recordingTelemetryFlow = viewModel.recordingTelemetry,
+                                downloadStateFlow = viewModel.downloadState,
+                                cloudVoices = cloudVoices,
+                                isCloningCloudVoice = isCloningCloudVoice,
                                 activeModel = activeModel,
                                 realVoiceRecordings = realVoiceRecordings,
+                                voiceCloneProfiles = cloneProfiles,
                                 onTitleChange = viewModel::updateProjectTitle,
                                 onScriptChange = { viewModel.updateScriptText(it, pushUndo = true) },
                                 onAppendSnippet = viewModel::appendSnippetToScript,
@@ -198,7 +208,10 @@ class MainActivity : ComponentActivity() {
                                 onOpenFullScriptEditor = { navController.navigate(ROUTE_SCRIPT_EDITOR) },
                                 onSelectLanguage = viewModel::selectLanguage,
                                 onSelectVoice = viewModel::selectVoice,
+                                onSelectClonedVoice = viewModel::selectClonedVoiceForTts,
+                                onSelectCloudVoice = viewModel::selectElevenLabsVoice,
                                 onOpenVoiceLibrary = { navController.navigate(StudioRoute.VoiceLibrary.route) },
+                                onOpenSettings = { navController.navigate(StudioRoute.Settings.route) },
                                 onSelectEmotion = viewModel::selectEmotion,
                                 onControlsChange = viewModel::updateVoiceControls,
                                 onGenerateVoice = viewModel::generateVoice,
@@ -213,6 +226,7 @@ class MainActivity : ComponentActivity() {
                                 onToggleEnhanceRealVoice = viewModel::toggleEnhanceRecordedVoice,
                                 onSaveRealVoice = viewModel::saveRecordedRealVoice,
                                 onDeleteRealVoice = viewModel::deleteRealVoiceRecording,
+                                onCloneToElevenLabs = viewModel::cloneRecordedVoiceInElevenLabs,
                                 onMatchAiTone = viewModel::applyToneMatchFromPitch,
                                 onPlayFile = { path -> viewModel.playFile(path) },
                                 onTogglePlayPause = viewModel::togglePlayPause,
@@ -277,10 +291,17 @@ class MainActivity : ComponentActivity() {
                             SettingsScreen(
                                 uiState = uiState,
                                 preferences = prefs,
+                                cloudVoices = cloudVoices,
+                                isLoadingCloudVoices = isLoadingCloudVoices,
                                 onBackendChange = viewModel::setBackendMode,
                                 onAllowSystemFallbackChange = viewModel::setAllowSystemFallback,
                                 onAutoEmotionChange = viewModel::setAutoEmotion,
                                 onAutoSaveChange = viewModel::setAutoSave,
+                                onUseElevenLabsChange = viewModel::setUseElevenLabsCloud,
+                                onSaveElevenLabsKey = viewModel::saveElevenLabsApiKey,
+                                onSelectElevenLabsModel = viewModel::setElevenLabsModelId,
+                                onSelectElevenLabsVoice = viewModel::selectElevenLabsVoice,
+                                onRefreshElevenLabsVoices = viewModel::refreshElevenLabsVoices,
                             )
                         }
 
@@ -300,6 +321,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable(ROUTE_AUDIO_EDITOR) {
+                            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
                             AudioEditorScreen(
                                 uiState = uiState,
                                 playbackState = playbackState,
@@ -322,9 +344,11 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable(ROUTE_VOICE_CLONING) {
+                            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
                             VoiceCloningScreen(
                                 uiState = uiState,
                                 playbackState = playbackState,
+                                downloadStateFlow = viewModel.downloadState,
                                 savedProfiles = cloneProfiles,
                                 onBack = { navController.popBackStack() },
                                 onConsentChange = viewModel::setCloneConsent,
@@ -339,6 +363,13 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSaveProfile = viewModel::saveCloneProfile,
                                 onDeleteProfile = viewModel::deleteCloneProfile,
+                                onDownloadCloningModel = viewModel::downloadPocketCloningModel,
+                                onCancelDownload = viewModel::cancelDownload,
+                                onUseClonedVoiceForTts = { name, wavPath ->
+                                    viewModel.selectClonedVoiceForTts(name, wavPath)
+                                    navController.popBackStack()
+                                    navController.navigate(StudioRoute.CreateVoice.route)
+                                },
                             )
                         }
                     }

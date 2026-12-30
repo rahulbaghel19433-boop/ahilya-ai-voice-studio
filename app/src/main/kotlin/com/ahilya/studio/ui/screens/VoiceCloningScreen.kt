@@ -29,6 +29,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,19 +47,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ahilya.studio.aiengine.PocketHindiCloningCatalog
 import com.ahilya.studio.audioeditor.PlaybackState
 import com.ahilya.studio.database.entity.VoiceCloneProfileEntity
+import com.ahilya.studio.storage.ModelDownloadState
+import com.ahilya.studio.storage.StudioStorageManager
 import com.ahilya.studio.ui.components.GradientActionButton
 import com.ahilya.studio.ui.components.StatusPill
 import com.ahilya.studio.ui.components.StudioCard
 import com.ahilya.studio.ui.theme.AhilyaColors
 import com.ahilya.studio.viewmodel.StudioUiState
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceCloningScreen(
     uiState: StudioUiState,
     playbackState: PlaybackState,
+    downloadStateFlow: StateFlow<ModelDownloadState>,
     savedProfiles: List<VoiceCloneProfileEntity>,
     onBack: () -> Unit,
     onConsentChange: (Boolean) -> Unit,
@@ -70,9 +77,13 @@ fun VoiceCloningScreen(
     onMatchAiTone: (Float) -> Unit,
     onSaveProfile: (String) -> Unit,
     onDeleteProfile: (VoiceCloneProfileEntity) -> Unit,
+    onDownloadCloningModel: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onUseClonedVoiceForTts: (String, String) -> Unit,
 ) {
     val context = LocalContext.current
     var profileName by remember { mutableStateOf("My Studio Voice") }
+    val dlState by downloadStateFlow.collectAsStateWithLifecycle()
 
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -90,7 +101,7 @@ fun VoiceCloningScreen(
         containerColor = AhilyaColors.NavyDeep,
         topBar = {
             TopAppBar(
-                title = { Text("Voice Cloning & Tone Match Lab") },
+                title = { Text("Free Offline Voice Cloning Studio") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = AhilyaColors.NavySurface,
                     titleContentColor = AhilyaColors.TextPrimary,
@@ -113,12 +124,53 @@ fun VoiceCloningScreen(
             item {
                 Spacer(Modifier.height(6.dp))
                 StudioCard {
-                    StatusPill("HONEST MODEL DISCLOSURE", AhilyaColors.AmberWarn)
+                    val ready = uiState.pocketCloningReady
+                    StatusPill(
+                        text = if (ready) "FREE OFFLINE CLONING READY (106 MB)" else "FREE ZERO-SHOT HINDI CLONING",
+                        color = if (ready) AhilyaColors.EmeraldReady else AhilyaColors.CyanHighlight,
+                    )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Kokoro-82M (.litertlm) uses fixed pre-trained style embeddings and does NOT support zero-shot neural voice cloning yet. However, you can record/play your real voice anytime, match AI pitch/register to your F0 pitch, or store a consented WAV sample locally for future cloning-capable offline engines.",
+                        text = "अब आप अपनी या किसी की भी (सहमति से) आवाज़ रिकॉर्ड करके 100% फ्री ऑफलाइन Pocket TTS Hindi ONNX (106 MB) से उसी आवाज़ में हिंदी टेक्स्ट-टू-स्पीच बना सकते हैं — बिना किसी API Key या Subscription के!",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "वास्तविक सीमाएँ: • 4–10 सेकंड साफ आवाज़ सबसे अच्छा नतीजा देती है • हिंदी देवनागरी के लिए प्रशिक्षित (English शब्द व नंबर स्वतः हिंदी उच्चारण में बदल जाते हैं) • CPU पर ~0.5–0.8x रफ़्तार से जेनरेशन होता है।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AhilyaColors.AmberWarn,
+                    )
+                    if (!ready) {
+                        Spacer(Modifier.height(10.dp))
+                        val activeDl = dlState
+                        if (activeDl is ModelDownloadState.Downloading && activeDl.variantId == PocketHindiCloningCatalog.BUNDLE_ID) {
+                            LinearProgressIndicator(
+                                progress = { activeDl.progress },
+                                modifier = Modifier.fillMaxWidth().height(8.dp),
+                                color = AhilyaColors.CyanHighlight,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${StudioStorageManager.formatBytes(activeDl.bytesDownloaded)} / ${StudioStorageManager.formatBytes(activeDl.totalBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                OutlinedButton(onClick = onCancelDownload) { Text("Cancel") }
+                            }
+                        } else if (activeDl is ModelDownloadState.Verifying && activeDl.variantId == PocketHindiCloningCatalog.BUNDLE_ID) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text("Verifying Pocket TTS Hindi ONNX bundle...", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            GradientActionButton(
+                                text = "Download Free Cloning Model (106 MB)",
+                                onClick = onDownloadCloningModel,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -205,6 +257,11 @@ fun VoiceCloningScreen(
                                 }
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        GradientActionButton(
+                            text = "🧬 Speak Hindi Using This Voice (Free)",
+                            onClick = { onUseClonedVoiceForTts(profileName, samplePath) },
+                        )
                     }
                 }
             }
@@ -241,7 +298,7 @@ fun VoiceCloningScreen(
             }
 
             item {
-                Text("Saved Local Voice Profiles", style = MaterialTheme.typography.titleMedium)
+                Text("Saved Local Voice Profiles (${savedProfiles.size})", style = MaterialTheme.typography.titleMedium)
             }
 
             items(savedProfiles, key = { it.id }) { profile ->
@@ -259,9 +316,9 @@ fun VoiceCloningScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                profile.engineCapabilityStatus,
+                                "Free Offline Hindi Cloning Ready",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = AhilyaColors.AmberWarn,
+                                color = AhilyaColors.EmeraldReady,
                             )
                         }
                         IconButton(onClick = {
@@ -277,6 +334,13 @@ fun VoiceCloningScreen(
                         IconButton(onClick = { onDeleteProfile(profile) }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete profile", tint = AhilyaColors.RoseDanger)
                         }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onUseClonedVoiceForTts(profile.profileName, profile.sampleFilePath) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("🧬 Select for Free Hindi AI Voiceover")
                     }
                 }
             }

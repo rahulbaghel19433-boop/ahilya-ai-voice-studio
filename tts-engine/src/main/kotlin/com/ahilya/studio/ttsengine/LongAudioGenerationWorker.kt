@@ -86,7 +86,12 @@ class LongAudioGenerationWorker(
         val prefs = prefsRepo.preferencesFlow.first()
 
         val activeModel = modelRepo.getActiveReadyModel()
-        val engine: OfflineTtsEngine = if (activeModel != null) {
+        val useCloud = prefs.useElevenLabsCloud && prefs.elevenLabsApiKey.isNotBlank() && prefs.selectedElevenLabsVoiceId.isNotBlank()
+        val cloudClient = if (useCloud) ElevenLabsCloudClient(storage) else null
+
+        val engine: OfflineTtsEngine? = if (useCloud) {
+            null
+        } else if (activeModel != null) {
             MediaPipeKokoroTtsEngine(storage)
         } else if (prefs.allowSystemTtsFallback) {
             AndroidSystemTtsFallback(applicationContext, storage)
@@ -102,21 +107,23 @@ class LongAudioGenerationWorker(
         }
 
         try {
-            val initResult = engine.ensureInitialized(
-                modelPath = activeModel?.localFilePath,
-                preferredBackend = prefs.preferredBackend,
-                defaultVoiceId = defaultVoice.kokoroVoiceId,
-            )
-            if (initResult.isFailure) {
-                val err = initResult.exceptionOrNull()?.message ?: "Engine initialization failed."
-                jobDao.upsert(
-                    job.copy(
-                        status = GenerationJobStatus.FAILED.name,
-                        errorMessage = err,
-                        updatedAtEpochMs = System.currentTimeMillis(),
-                    )
+            if (engine != null) {
+                val initResult = engine.ensureInitialized(
+                    modelPath = activeModel?.localFilePath,
+                    preferredBackend = prefs.preferredBackend,
+                    defaultVoiceId = defaultVoice.kokoroVoiceId,
                 )
-                return Result.failure()
+                if (initResult.isFailure) {
+                    val err = initResult.exceptionOrNull()?.message ?: "Engine initialization failed."
+                    jobDao.upsert(
+                        job.copy(
+                            status = GenerationJobStatus.FAILED.name,
+                            errorMessage = err,
+                            updatedAtEpochMs = System.currentTimeMillis(),
+                        )
+                    )
+                    return Result.failure()
+                }
             }
 
             jobDao.updateStatus(jobId, GenerationJobStatus.RUNNING.name, System.currentTimeMillis())
@@ -137,7 +144,7 @@ class LongAudioGenerationWorker(
 
             for (i in startIdx until segments.size) {
                 if (isStopped) {
-                    engine.cancelActiveSynthesis()
+                    engine?.cancelActiveSynthesis()
                     val latestStatus = jobDao.getById(jobId)?.status
                     if (latestStatus != GenerationJobStatus.PAUSED.name &&
                         latestStatus != GenerationJobStatus.CANCELLED.name
@@ -167,7 +174,17 @@ class LongAudioGenerationWorker(
                     )
                 )
 
-                val synthRes = engine.synthesizeSegment(seg, segVoice, controls)
+                val synthRes = if (useCloud && cloudClient != null) {
+                    cloudClient.synthesizeSegment(
+                        apiKey = prefs.elevenLabsApiKey,
+                        voiceId = prefs.selectedElevenLabsVoiceId,
+                        modelId = prefs.elevenLabsModelId,
+                        segment = seg,
+                        controls = controls,
+                    )
+                } else {
+                    engine!!.synthesizeSegment(seg, segVoice, controls)
+                }
                 if (synthRes.isFailure) {
                     val err = synthRes.exceptionOrNull()?.message ?: "Segment $i synthesis failed"
                     jobDao.upsert(
@@ -273,7 +290,7 @@ class LongAudioGenerationWorker(
             )
             return Result.failure()
         } finally {
-            engine.release()
+            engine?.release()
         }
     }
 

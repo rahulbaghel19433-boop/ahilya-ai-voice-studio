@@ -13,3 +13,8 @@
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
 -keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
+
+# ONNX Runtime Android (Pocket TTS Hindi Zero-Shot Voice Cloning)
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+

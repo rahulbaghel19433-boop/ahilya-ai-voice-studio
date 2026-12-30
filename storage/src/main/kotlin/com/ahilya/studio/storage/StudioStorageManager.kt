@@ -34,6 +34,12 @@ class StudioStorageManager(private val context: Context) {
     val realVoicesDir: File
         get() = File(appContext.filesDir, "real_voices").apply { mkdirs() }
 
+    val pocketCloningDir: File
+        get() = File(modelsDir, "pocket_hindi_v1").apply { mkdirs() }
+
+    val pocketVoiceCacheDir: File
+        get() = File(appContext.filesDir, "pocket_voice_cache").apply { mkdirs() }
+
     val modelCacheDir: File
         get() = File(appContext.cacheDir, "mediapipe_tts_cache").apply { mkdirs() }
 
